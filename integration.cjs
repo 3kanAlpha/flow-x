@@ -11,6 +11,15 @@ async function main() {
   try {
     const p = await app.firstWindow({ timeout: 10000 });
     p.setDefaultTimeout(5000);
+    await p.route("https://pbs.twimg.com/**", (route) =>
+      route.fulfill({
+        contentType: "image/png",
+        body: Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          "base64",
+        ),
+      }),
+    );
     const click = (name) => p.getByRole("button", { name, exact: true }).first().click();
     await app.evaluate(({ app }) => {
       let offline = false;
@@ -60,8 +69,11 @@ async function main() {
           if (op === "HomeTimeline") {
             const example = tweet("42", "");
             const value = example.tweet_results.result;
-            value.legacy = {};
-            value.details = { full_text: "表示確認テスト", created_at_ms: "1700000000000" };
+            value.legacy = {
+              entities: { media: [{ expanded_url: "https://x.com/demo/status/42/photo/1" }] },
+            };
+            value.media_entities_v2 = [{ media_url_https: "https://pbs.twimg.com/media/test.png" }];
+            value.details = { full_text: "表示確認テスト https://t.co/test", created_at_ms: "1700000000000" };
             value.counts = { reply_count: 2, retweet_count: 3, favorite_count: 456 };
             return Response.json(example);
           }
@@ -168,7 +180,11 @@ async function main() {
     await click("おすすめ");
     await click("追加");
     await click("Xで読み込む");
-    await p.getByText("表示確認テスト").waitFor();
+    await p.getByText("表示確認テスト", { exact: true }).waitFor();
+    await p
+      .getByAltText("投稿画像")
+      .first()
+      .evaluate((img) => img.decode());
     await p.locator(".column .stats").getByText("456", { exact: true }).waitFor();
     const closeX = async () => {
       await app.evaluate(({ BrowserWindow }) => {

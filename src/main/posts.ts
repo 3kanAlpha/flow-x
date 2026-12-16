@@ -48,6 +48,33 @@ export function parseProfile(payload: unknown, expected: string): Profile | unde
     fetched: Date.now(),
   };
 }
+// X はメディア本体を従来の entities または投稿直下の別フィールドに格納する。
+// 直下だけを調べ、引用先の画像や投稿者アイコンを本文に取り込まない。
+function attachments(tweet: Record<string, unknown>, legacy: Record<string, unknown>) {
+  const refs = arr(obj(legacy.entities).media).map(obj);
+  const entries = [...arr(obj(legacy.extended_entities).media)];
+  for (const value of Object.values(tweet)) {
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (item && typeof item === "object" && "media_url_https" in item) entries.push(item);
+    }
+  }
+  const items = new Map<string, Post["media"][number]>();
+  const links = new Set<string>();
+  for (const raw of [...entries, ...refs]) {
+    const e = obj(raw);
+    const url = mediaURL(e.media_url_https);
+    if (!url) continue;
+    const video = arr(obj(e.video_info).variants)
+      .map(obj)
+      .filter((v) => v.content_type === "video/mp4")
+      .sort((a, b) => (count(b.bitrate) ?? 0) - (count(a.bitrate) ?? 0))
+      .map((v) => mediaURL(v.url, "video.twimg.com"))
+      .find(Boolean);
+    if (!items.has(url) || video) items.set(url, { url, video, gif: e.type === "animated_gif" });
+    if (str(e.url)) links.add(str(e.url));
+  }
+  return { media: [...items.values()], links, refs };
+}
 function post(raw: unknown, depth = 0): Post | undefined {
   if (depth > 2) return;
   const root = obj(raw),
@@ -69,27 +96,47 @@ function post(raw: unknown, depth = 0): Post | undefined {
   if (rt) return { ...rt, rt: user };
   const note = obj(obj(obj(t.note_tweet).note_tweet_results).result);
   let text = str(note.text) || str(details.full_text) || str(l.full_text);
-  const urls = arr(t.url_entities).length ? arr(t.url_entities) : arr(obj(l.entities).urls);
-  for (const entry of urls) {
-    const e = obj(entry);
-    if (e.url && e.expanded_url) text = text.replace(str(e.url), str(e.expanded_url));
+  const { media, links, refs } = attachments(t, l);
+  if (media.length) {
+    for (const ref of refs) {
+      if (str(ref.url)) links.add(str(ref.url));
+    }
   }
-  const media: Post["media"] = [];
-  const candidates =
-    [obj(l.extended_entities).media, t.media_entities, obj(l.entities).media]
-      .map(arr)
-      .find((v) => v.length) ?? [];
-  for (const entry of candidates) {
-    const e = obj(entry),
-      url = mediaURL(e.media_url_https);
-    if (!url) continue;
-    const mp4 = arr(obj(e.video_info).variants)
-      .map(obj)
-      .filter((v) => v.content_type === "video/mp4")
-      .sort((a, b) => Number(b.bitrate) - Number(a.bitrate))[0];
-    media.push({ url, video: mediaURL(mp4?.url, "video.twimg.com"), gif: e.type === "animated_gif" });
-    if (e.url) text = text.replace(str(e.url), "");
+  const urls = [...arr(t.url_entities), ...arr(obj(l.entities).urls), ...arr(obj(note.entity_set).urls)].map(
+    obj,
+  );
+  const external = new Map<string, string>();
+  const targets = new Set(refs.map((e) => str(e.expanded_url)).filter(Boolean));
+  for (const e of urls) {
+    const short = str(e.url),
+      expanded = str(e.expanded_url);
+    if (!short) continue;
+    if (media.length && targets.has(expanded)) links.add(short);
+    else external.set(short, expanded || short);
   }
+  // URL が省略される形式では、添付情報があり、通常リンクでも引用でもない末尾だけを対象にする。
+  const trailing = text.match(/https?:\/\/t\.co\/[A-Za-z0-9]+(?=\s*$)/)?.[0];
+  const end = arr(details.display_text_range)[1];
+  const hidden =
+    trailing &&
+    Number.isInteger(end) &&
+    end >= 0 &&
+    end <= Array.from(text.slice(0, text.lastIndexOf(trailing))).length;
+  if (
+    media.length &&
+    trailing &&
+    !links.size &&
+    !external.has(trailing) &&
+    trailing !== str(obj(l.quoted_status_permalink).url) &&
+    (targets.size || hidden)
+  )
+    links.add(trailing);
+  text = text.replace(/https?:\/\/t\.co\/[A-Za-z0-9]+/g, (match) =>
+    links.has(match) ? "" : (external.get(match) ?? match),
+  );
+  const link = urls.find(
+    (e) => str(e.expanded_url) && !links.has(str(e.url)) && !targets.has(str(e.expanded_url)),
+  );
   const timestamp = Number(details.created_at_ms);
   const created =
     Number.isFinite(timestamp) && timestamp > 0 && timestamp < 8640000000000000
@@ -117,7 +164,7 @@ function post(raw: unknown, depth = 0): Post | undefined {
       counts.favorite_count ?? l.favorite_count,
       obj(t.views).count,
     ].map((n) => String(n ?? "–")),
-    link: str(obj(urls[0]).expanded_url),
+    link: str(link?.expanded_url),
   };
 }
 export function emptyNotifications(payload: unknown) {

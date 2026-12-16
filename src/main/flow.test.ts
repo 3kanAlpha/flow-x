@@ -66,6 +66,65 @@ describe("X応答の正規化", () => {
       { text: "本文 https://example.org/", time: 1700000000000, stats: ["4", "9", "0", "120"] },
     ]);
   });
+  it("分離された添付画像と動画を重複なく取り込み、外部リンクは残す", () => {
+    const image = { media_url_https: "https://pbs.twimg.com/media/a" };
+    const result = {
+      ...tweet,
+      details: { full_text: "本文 https://t.co/a https://t.co/abc" },
+      legacy: { entities: { media: [{ expanded_url: "https://x.com/sample/status/42/photo/1" }] } },
+      url_entities: [{ url: "https://t.co/a", expanded_url: "https://example.org/" }],
+      media_entities_v2: [
+        image,
+        image,
+        {
+          media_url_https: "https://pbs.twimg.com/media/b",
+          type: "animated_gif",
+          video_info: {
+            variants: [
+              { content_type: "video/mp4", bitrate: 300, url: "https://example.org/b.mp4" },
+              { content_type: "video/mp4", bitrate: 100, url: "https://video.twimg.com/low.mp4" },
+              { content_type: "video/mp4", bitrate: 200, url: "https://video.twimg.com/b.mp4" },
+            ],
+          },
+        },
+      ],
+    };
+    expect(parse({ tweet_results: { result } })).toMatchObject([
+      {
+        text: "本文 https://example.org/",
+        link: "https://example.org/",
+        media: [{ url: image.media_url_https }, { video: "https://video.twimg.com/b.mp4", gif: true }],
+      },
+    ]);
+  });
+  it("本文の表示範囲外にある添付リンクだけを省略し、取得できない画像のリンクは残す", () => {
+    const full_text = "🌊 https://t.co/pic";
+    const read = (end: number, host = "pbs.twimg.com") =>
+      parse({
+        tweet_results: {
+          result: {
+            ...tweet,
+            details: { full_text, display_text_range: [0, end] },
+            attachment: { media_url_https: `https://${host}/media/a` },
+          },
+        },
+      })[0];
+    expect(read(1).text).toBe("🌊");
+    expect(read(Array.from(full_text).length).text).toBe(full_text);
+    expect(read(1, "example.org")).toMatchObject({ text: full_text, media: [] });
+  });
+  it("添付だけの投稿を再取得して古いリンク表示を更新する", () => {
+    const url = "https://t.co/photo";
+    const old = parse({ tweet_results: { result: { ...tweet, legacy: { full_text: url } } } });
+    const result = {
+      ...tweet,
+      legacy: { full_text: url, entities: { media: [{ url }] } },
+      media_entities: [{ media_url_https: "https://pbs.twimg.com/media/a" }],
+    };
+    expect(merge(old, parse({ tweet_results: { result } }))).toMatchObject([
+      { id: "42", text: "", media: [{ url: "https://pbs.twimg.com/media/a" }] },
+    ]);
+  });
   it("新形式の引用とリポスト、本文なしの画像を維持する", () => {
     const picture = {
       ...tweet,
