@@ -99,6 +99,7 @@ export type Post = {
   stats?: string[];
   notice?: string;
   noticeOnly?: boolean;
+  visibleOnly?: boolean;
   ad?: boolean;
   bio?: string;
   link?: string;

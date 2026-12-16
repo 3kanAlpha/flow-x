@@ -251,7 +251,11 @@ function Accounts() {
     wait(true);
     try {
       const { account } = await run({ type: "login", id });
-      if (account && !id) save({ accounts: [...get().config.accounts, account] });
+      if (account && !id) {
+        const config = get().config;
+        set({ config: { ...config, accounts: [...config.accounts, account] } });
+        toast("アカウントを追加しました。");
+      }
     } finally {
       wait(false);
     }
@@ -261,7 +265,7 @@ function Accounts() {
       <p>
         {mock
           ? "デモ用のアカウントを追加できます。"
-          : "Xの専用画面でログインしてください。パスワードはFlowで保存しません。"}
+          : "Xでログインし、追加されない場合はXのメニューから自分のプロフィールを開いてください。"}
       </p>
       {accounts.map((a, i) => {
         const patch = (v: Partial<Account>) =>

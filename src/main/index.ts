@@ -73,6 +73,13 @@ async function run(a: Action): Promise<Result> {
             throw err;
           });
       const account = old ?? { id, handle, color: "#479aff", notify: false };
+      if (!old) {
+        if ([...accounts.values()].some((a) => a.handle.toLowerCase() === handle.toLowerCase())) {
+          if (!mock) await partition(id).clearStorageData();
+          return { error: "このアカウントはすでに追加されています。" };
+        }
+        store.save({ ...store.config, accounts: [...store.config.accounts, account] });
+      }
       accounts.set(id, account);
       if (!app.isPackaged) console.info("Flow: account ready");
       return { account };
@@ -107,7 +114,10 @@ async function run(a: Action): Promise<Result> {
         const old = store.get(k);
         const next = {
           profile: profile ?? old.profile,
-          posts: merge(old.posts, posts),
+          posts: merge(
+            old.posts,
+            posts.filter((p) => !p.visibleOnly || !old.posts.some((prev) => prev.id === p.id)),
+          ),
           updated: error ? old.updated : Date.now(),
           error,
         };
@@ -206,6 +216,7 @@ async function run(a: Action): Promise<Result> {
 }
 app.on("before-quit", () => {
   quitting = true;
+  for (const win of windows.values()) if (!win.isDestroyed()) win.destroy();
 });
 app.on("second-instance", () => main?.show());
 app
