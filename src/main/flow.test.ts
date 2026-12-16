@@ -1,0 +1,122 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { matcher } from "../renderer/src/state";
+import { blank, defaults, key, type Source, schema } from "../shared";
+import { samples } from "./mock";
+import { mediaURL, merge, parse } from "./posts";
+import { Store } from "./store";
+
+const s: Source = { kind: "おすすめ", user: "", account: crypto.randomUUID() };
+const tweet = {
+  rest_id: "42",
+  legacy: { full_text: "空 &amp; 海" },
+  core: { user_results: { result: { core: { screen_name: "sample", name: "空" } } } },
+};
+describe("X応答の正規化", () => {
+  it("欠損項目や削除済みの投稿を読み飛ばす", () => {
+    expect(
+      parse([null, {}, { tweet_results: { result: {} } }, { tweet_results: { result: tweet } }]),
+    ).toMatchObject([{ id: "42", user: "sample", text: "空 & 海" }]);
+  });
+  it("引用を展開し重複を除く", () => {
+    const item = {
+      tweet_results: { result: { ...tweet, quoted_status_result: { result: { ...tweet, rest_id: "2" } } } },
+    };
+    expect(parse([item, item])).toMatchObject([{ id: "42", quote: { id: "2" } }]);
+  });
+  it("通知からポストと時刻を取り出す", () => {
+    const payload = {
+      globalObjects: {
+        tweets: { 42: { id_str: "42", user_id_str: "1", full_text: "text" } },
+        users: { 1: { name: "サンプル", screen_name: "sample" } },
+        notifications: {
+          n1: {
+            timestampMs: "1700000000000",
+            message: { text: "通知テスト" },
+            template: { aggregateUserActionsV1: { targetObjects: [{ tweet: { id: "42" } }] } },
+          },
+        },
+      },
+    };
+    expect(parse(payload)).toMatchObject([{ id: "42", notice: "通知テスト", time: 1700000000000 }]);
+  });
+  it("長文と動画の変換で高画質のMP4を優先する", () => {
+    const result = {
+      ...tweet,
+      note_tweet: { note_tweet_results: { result: { text: "長文" } } },
+      legacy: {
+        extended_entities: {
+          media: [
+            {
+              media_url_https: "https://pbs.twimg.com/test.jpg",
+              video_info: {
+                variants: [1, 3, 2].map((bitrate) => ({
+                  bitrate,
+                  content_type: "video/mp4",
+                  url: `https://video.twimg.com/${bitrate}.mp4`,
+                })),
+              },
+            },
+          ],
+        },
+      },
+    };
+    expect(parse({ tweet_results: { result } })).toMatchObject([
+      { text: "長文", media: [{ video: "https://video.twimg.com/3.mp4" }] },
+    ]);
+  });
+  it("画像配信元を限定する", () => {
+    expect(mediaURL("https://pbs.twimg.com/media/a")).toBeTruthy();
+    expect(mediaURL("https://pbs.twimg.com.fake.example/a")).toBeUndefined();
+    expect(mediaURL("file:///x")).toBeUndefined();
+  });
+  it("同一IDは新しい情報を優先する", () => {
+    const rows = samples(s, Date.now(), 2);
+    expect(merge(rows, [{ ...rows[0], text: "更新" }]).map((v) => v.text)).toEqual(["更新", rows[1].text]);
+  });
+});
+describe("設定とキャッシュ", () => {
+  it("不正な設定ファイルを拒否する", () => {
+    expect(schema.safeParse({ ...defaults(), spaces: [] }).success).toBe(false);
+    expect(schema.safeParse({ ...defaults(), accent: "url(x)" }).success).toBe(false);
+  });
+  it("同じアカウントと取得元を共有する", () => {
+    expect(key(s)).toEqual(key({ ...s }));
+    expect(key(s)).not.toEqual(key({ ...s, account: crypto.randomUUID() }));
+  });
+  it("正規表現、ユーザー、メディアで絞り込む", () => {
+    const post = { ...samples(s, Date.now())[0], text: "試験123", media: [] };
+    expect(matcher(blank)(post)).toBe(true);
+    expect(matcher({ ...blank, users: `@${post.user}` })(post)).toBe(false);
+    expect(matcher({ ...blank, regex: "試験[0-9]+" })(post)).toBe(false);
+    expect(matcher({ ...blank, media: true })(post)).toBe(false);
+  });
+  it("再起動後に設定と既読を復元し期限切れと削除を反映する", () => {
+    const dir = mkdtempSync(join(tmpdir(), "flow-db-"));
+    const a = new Store(dir);
+    const c = { ...defaults(), width: 471 };
+    a.save(c);
+    const pos = { top: "123", read: "456", offset: 13 };
+    a.position("abc", pos);
+    a.put(key(s), { posts: samples(s, Date.now()), updated: Date.now() });
+    a.put("partial", {
+      posts: [{ ...samples(s, 1, 1)[0], cachedAt: 1 }, ...samples(s, Date.now(), 1)],
+      updated: Date.now(),
+    });
+    a.put("expired", { posts: samples(s, Date.now()), updated: 1 });
+    a.db.close();
+    const b = new Store(dir);
+    expect(b.config).toEqual(c);
+    expect(b.get("partial").posts).toHaveLength(1);
+    expect(b.position("abc")).toEqual(pos);
+    expect(b.get("expired").posts).toHaveLength(0);
+    expect(b.get(key(s)).posts).toHaveLength(30);
+    b.remove(s.account);
+    expect(b.get(key(s)).posts).toHaveLength(0);
+    b.clear();
+    expect(b.position("abc")).toBeUndefined();
+    b.db.close();
+  });
+});
