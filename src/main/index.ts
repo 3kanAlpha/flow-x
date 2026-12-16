@@ -1,0 +1,239 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  Menu,
+  Notification,
+  nativeImage,
+  net,
+  shell,
+  Tray,
+} from "electron";
+import { z } from "zod";
+import { type Account, type Action, key, type Post, type Result, schema, source } from "../shared";
+import { samples } from "./mock";
+import { mediaURL, merge } from "./posts";
+import { Store } from "./store";
+import { login, observe, partition, windows } from "./x";
+
+declare const __MOCK__: boolean;
+const mock = __MOCK__;
+app.setName("Flow");
+app.setPath("userData", join(app.getPath("appData"), mock ? "Flow-Mock" : "Flow"));
+if (!app.requestSingleInstanceLock()) app.quit();
+let store: Store,
+  main: BrowserWindow,
+  tray: Tray,
+  quitting = false;
+const accounts = new Map<string, Account>();
+async function run(a: Action): Promise<Result> {
+  const config = store.config;
+  switch (a.type) {
+    case "init":
+      return { mock, config };
+    case "save": {
+      const next = schema.parse(a.config);
+      next.accounts = next.accounts.map((entry) => {
+        const original = accounts.get(entry.id);
+        if (!original || original.handle !== entry.handle) throw Error();
+        return entry;
+      });
+      if (!mock && app.isPackaged && config.startup !== next.startup)
+        app.setLoginItemSettings({ openAtLogin: next.startup });
+      store.save(next);
+      return {};
+    }
+    case "login": {
+      const id = a.id ? z.uuid().parse(a.id) : crypto.randomUUID();
+      const old = accounts.get(id);
+      if (a.id && !old) throw Error();
+      if (windows.has(id)) return { error: "開いているX画面を閉じてください。" };
+      const handle = mock ? (old?.handle ?? "demo_" + id.slice(0, 5)) : await login(id, old?.handle);
+      const account = old ?? { id, handle, color: "#479aff", notify: false };
+      accounts.set(id, account);
+      return { account };
+    }
+    case "remove": {
+      const id = z.uuid().parse(a.id);
+      if (!accounts.has(id)) throw Error();
+      windows.get(id)?.destroy();
+      if (!mock) {
+        const ses = partition(id);
+        await ses.clearStorageData();
+        await ses.clearCache();
+      }
+      store.remove(id);
+      accounts.delete(id);
+      store.save({ ...config, accounts: config.accounts.filter((x) => x.id !== id) });
+      return {};
+    }
+    case "read":
+    case "refresh":
+    case "more": {
+      const s = source.parse(a.source),
+        account = accounts.get(s.account);
+      if (!account) return { error: "アカウント未設定" };
+      if (s.kind === "自分の投稿") s.user = account.handle;
+      if (s.kind === "ユーザー" && !s.user) throw Error();
+      const k = key(s),
+        feed = store.get(k);
+      if (a.type === "read" && (!mock || feed.updated)) return { feed };
+      function receive(posts: Post[], error?: string) {
+        if (!accounts.has(s.account)) return;
+        const old = store.get(k);
+        const next = { posts: merge(old.posts, posts), updated: error ? old.updated : Date.now(), error };
+        store.put(k, next);
+        if (!main.isDestroyed()) main.webContents.send("feed", k, next);
+        if (
+          store.config.accounts.find((x) => x.id === s.account)?.notify &&
+          s.kind === "通知" &&
+          old.updated &&
+          posts.some((p) => p.time > old.updated)
+        )
+          new Notification({ title: "Flow", body: "@" + account?.handle + " に新しい通知があります" }).show();
+      }
+      if (mock) {
+        const more = a.type === "more";
+        receive(
+          samples(
+            s,
+            more ? (feed.posts.at(-1)?.time ?? Date.now()) - 60000 : Date.now(),
+            feed.updated && !more ? 1 : 30,
+          ),
+        );
+        return { feed: store.get(k) };
+      }
+      if (windows.has(s.account)) {
+        windows.get(s.account)?.focus();
+        return { error: "このアカウントのX画面を閉じてから再試行してください。" };
+      }
+      await observe(s, account.handle, receive);
+      return { feed: store.get(k) };
+    }
+    case "position":
+      return {
+        position: store.position(
+          z.uuid().parse(a.id),
+          a.value && z.object({ top: z.string(), read: z.string(), offset: z.number() }).parse(a.value),
+        ),
+      };
+    case "clear":
+      store.clear();
+      return {};
+    case "quit":
+      app.quit();
+      return {};
+    case "open": {
+      const url = new URL(a.url);
+      if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) throw Error();
+      await shell.openExternal(url.href);
+      return {};
+    }
+    case "copyImage":
+    case "saveImage": {
+      if (!mediaURL(a.url) && !(mock && a.url.startsWith("data:image/svg+xml,"))) throw Error();
+      const image = nativeImage.createFromBuffer(
+        Buffer.from(await (await net.fetch(a.url, { redirect: "error" })).arrayBuffer()),
+      );
+      if (image.isEmpty()) return { error: "画像を変換できません。" };
+      if (a.type === "copyImage") clipboard.writeImage(image);
+      else {
+        const { filePath } = await dialog.showSaveDialog(main, { defaultPath: "Flow.png" });
+        if (filePath) writeFileSync(filePath, image.toPNG());
+      }
+      return {};
+    }
+    case "export": {
+      const { filePath } = await dialog.showSaveDialog(main, { defaultPath: "Flow-settings.json" });
+      if (filePath)
+        writeFileSync(filePath, JSON.stringify({ ...config, accounts: [], startup: false }, null, 2));
+      return {};
+    }
+    case "import": {
+      const { filePaths } = await dialog.showOpenDialog(main, {
+        filters: [{ name: "Flow", extensions: ["json"] }],
+      });
+      if (!filePaths.length) return {};
+      const next = schema.parse(JSON.parse(readFileSync(filePaths[0], "utf8")));
+      return { config: { ...next, accounts: config.accounts, startup: config.startup } };
+    }
+  }
+  return { error: "未対応の操作です。" };
+}
+app.on("before-quit", () => {
+  quitting = true;
+});
+app.on("second-instance", () => main?.show());
+app
+  .whenReady()
+  .then(() => {
+    const dir = app.getPath("userData");
+    store = new Store(dir);
+    for (const item of store.config.accounts) accounts.set(item.id, item);
+    setInterval(() => store.prune(), 3600000);
+    const path = join(dir, "bounds.json");
+    const bounds = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : { width: 1280, height: 840 };
+    main = new BrowserWindow({
+      ...bounds,
+      minWidth: 720,
+      minHeight: 520,
+      title: "Flow",
+      backgroundColor: "#13161b",
+      autoHideMenuBar: true,
+      webPreferences: {
+        preload: join(__dirname, "../preload/index.js"),
+        sandbox: true,
+        nodeIntegration: false,
+        contextIsolation: true,
+      },
+    });
+    main.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    main.webContents.on("will-navigate", (e) => e.preventDefault());
+    main.webContents.session.setPermissionRequestHandler((_w, _p, cb) => cb(false));
+    ipcMain.handle("flow", async (e, a: Action) => {
+      if (e.senderFrame !== main.webContents.mainFrame) throw Error();
+      try {
+        return await run(a);
+      } catch (err) {
+        return {
+          error:
+            err instanceof Error && /^(ログイン|登録済み|Xに|Xの)/.test(err.message)
+              ? err.message
+              : "処理に失敗しました。設定や接続を確認してください。",
+        };
+      }
+    });
+    main.on("close", (e) => {
+      writeFileSync(path, JSON.stringify(main.getNormalBounds()));
+      if (!quitting && store.config.tray) {
+        e.preventDefault();
+        main.hide();
+      } else if (!quitting) {
+        e.preventDefault();
+        app.quit();
+      }
+    });
+    const icon = nativeImage.createFromBitmap(Buffer.from(Array(256).fill([250, 145, 62, 255]).flat()), {
+      width: 16,
+      height: 16,
+    });
+    tray = new Tray(icon);
+    tray.setToolTip("Flow");
+    tray.on("click", () => main.show());
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: "Flow を表示", click: () => main.show() },
+        { label: "終了", click: () => app.quit() },
+      ]),
+    );
+    if (process.env.ELECTRON_RENDERER_URL && !app.isPackaged) main.loadURL(process.env.ELECTRON_RENDERER_URL);
+    else main.loadFile(join(__dirname, "../renderer/index.html"));
+  })
+  .catch(() => {
+    dialog.showErrorBox("Flow", "初期化できませんでした。保存された設定を確認してください。");
+    app.quit();
+  });

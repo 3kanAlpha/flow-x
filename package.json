@@ -1,0 +1,62 @@
+{
+ "name": "flow",
+ "version": "0.1.0",
+ "private": true,
+ "description": "Windows 向け X 閲覧クライアント",
+ "author": "Flow",
+ "main": "out/main/index.js",
+ "scripts": {
+  "dev": "electron-vite dev",
+  "dev:mock": "electron-vite dev --mode mock",
+  "build": "tsc --noEmit && electron-vite build",
+  "test": "vitest run",
+  "lint": "biome lint src",
+  "dist": "npm run build && electron-builder --win --x64",
+  "smoke": "node smoke.cjs"
+ },
+ "build": {
+  "appId": "local.flow.viewer",
+  "productName": "Flow",
+  "files": [
+   "out/**/*"
+  ],
+  "win": {
+   "target": [
+    "nsis",
+    "portable"
+   ],
+   "signAndEditExecutable": false
+  },
+  "portable": {
+   "artifactName": "Flow-portable.exe"
+  }
+ },
+ "dependencies": {
+  "@dnd-kit/core": "^6.3.1",
+  "@dnd-kit/sortable": "^10.0.0",
+  "@dnd-kit/utilities": "^3.2.2",
+  "@radix-ui/react-dialog": "^1.3.4",
+  "@tanstack/react-virtual": "^3.15.2",
+  "lucide-react": "^1.93.0",
+  "react": "^19.3.1",
+  "react-dom": "^19.3.1",
+  "zod": "^4.6.7",
+  "zustand": "^5.1.0"
+ },
+ "devDependencies": {
+  "@biomejs/biome": "^2.6.11",
+  "@tailwindcss/vite": "^4.3.5",
+  "@types/node": "^24.19.5",
+  "@types/react": "^19.3.4",
+  "@types/react-dom": "^19.3.0",
+  "@vitejs/plugin-react": "^5.2.0",
+  "electron": "^41.10.7",
+  "electron-builder": "^26.18.0",
+  "electron-vite": "^5.0.0",
+  "playwright-core": "^1.66.0",
+  "tailwindcss": "^4.3.5",
+  "typescript": "^5.9.3",
+  "vite": "^7.3.8",
+  "vitest": "^4.1.12"
+ }
+}

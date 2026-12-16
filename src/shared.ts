@@ -1,0 +1,134 @@
+import { z } from "zod";
+export const kinds = ["フォロー中", "おすすめ", "通知", "メンション", "自分の投稿", "ユーザー"] as const;
+export const handle = z.string().regex(/^[A-Za-z0-9_]{1,15}$/);
+const id = z.uuid();
+const name = z.string().max(100);
+const color = z.string().regex(/^#[a-f0-9]{6}$/i);
+const filter = z.object({
+  keywords: z.string().max(4000),
+  users: z.string().max(4000),
+  regex: z.string().max(200),
+  rt: z.boolean(),
+  reply: z.boolean(),
+  media: z.boolean(),
+  ads: z.boolean(),
+});
+export const blank = {
+  keywords: "",
+  users: "",
+  regex: "",
+  rt: false,
+  reply: false,
+  media: false,
+  ads: false,
+};
+export const source = z.object({
+  account: id,
+  kind: z.enum(kinds),
+  user: handle.or(z.literal("")),
+  post: z.string().regex(/^\d+$/).optional(),
+});
+const column = source.extend({
+  id,
+  title: name,
+  width: z.number().int().min(260).max(900),
+  density: z.number().int().min(-1).max(2),
+  mode: z.enum(["保留", "自動", "手動"]),
+  filter,
+});
+export const schema = z
+  .object({
+    version: z.literal(1),
+    accounts: z.array(z.object({ id, handle, color, notify: z.boolean() })),
+    spaces: z.array(z.object({ id, name, columns: z.array(column) })).min(1),
+    active: id,
+    filter,
+    theme: z.enum(["ダーク", "ライト", "ブラック", "システム"]),
+    density: z.number().int().min(0).max(2),
+    font: name,
+    size: z.number().min(0).max(28),
+    accent: color,
+    width: z.number().int().min(260).max(900),
+    radius: z.number().min(0).max(24),
+    tray: z.boolean(),
+    startup: z.boolean(),
+    video: z.boolean(),
+    gif: z.boolean(),
+  })
+  .refine((s) => s.spaces.some((w) => w.id === s.active));
+export type Config = z.infer<typeof schema>;
+export type Column = z.infer<typeof column>;
+export type Source = z.infer<typeof source>;
+export type Account = Config["accounts"][number];
+export function defaults(): Config {
+  const active = crypto.randomUUID();
+  return {
+    version: 1,
+    accounts: [],
+    spaces: [{ id: active, name: "メイン", columns: [] }],
+    active,
+    filter: blank,
+    theme: "ダーク",
+    density: 0,
+    font: "Yu Gothic UI",
+    size: 0,
+    accent: "#479aff",
+    width: 350,
+    radius: 10,
+    tray: true,
+    startup: false,
+    video: false,
+    gif: true,
+  };
+}
+export type Post = {
+  id: string;
+  name: string;
+  user: string;
+  text: string;
+  time: number;
+  avatar?: string;
+  verified?: boolean;
+  locked?: boolean;
+  media: { url: string; video?: string; gif?: boolean }[];
+  quote?: Post;
+  rt?: string;
+  reply?: string;
+  stats?: string[];
+  notice?: string;
+  ad?: boolean;
+  bio?: string;
+  link?: string;
+};
+export type Feed = { posts: Post[]; updated: number; error?: string };
+export type Position = { top: string; read: string; offset: number };
+export function key(s: Source) {
+  return [s.account, s.kind, s.user.toLowerCase(), s.post || ""].join(":");
+}
+export const link = (p: Post) => "https://x.com/" + p.user + "/status/" + p.id;
+export type Action =
+  | { type: "init" }
+  | { type: "save"; config: Config }
+  | { type: "login"; id?: string }
+  | { type: "remove"; id: string }
+  | { type: "read" | "refresh" | "more"; source: Source }
+  | { type: "position"; id: string; value?: Position }
+  | { type: "open" | "copyImage" | "saveImage"; url: string }
+  | { type: "clear" | "export" | "import" | "quit" };
+export type Result = {
+  mock?: boolean;
+  config?: Config;
+  account?: Account;
+  feed?: Feed;
+  position?: Position;
+  error?: string;
+};
+export type Bridge = {
+  run: (action: Action) => Promise<Result>;
+  listen: (callback: (key: string, feed: Feed) => void) => () => void;
+};
+declare global {
+  interface Window {
+    flow: Bridge;
+  }
+}
