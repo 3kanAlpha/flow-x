@@ -14,7 +14,16 @@ import {
   Tray,
 } from "electron";
 import { z } from "zod";
-import { type Account, type Action, key, type Post, type Result, schema, source } from "../shared";
+import {
+  type Account,
+  type Action,
+  key,
+  type Post,
+  type Profile,
+  type Result,
+  schema,
+  source,
+} from "../shared";
 import { samples } from "./mock";
 import { mediaURL, merge } from "./posts";
 import { Store } from "./store";
@@ -93,10 +102,15 @@ async function run(a: Action): Promise<Result> {
       const k = key(s),
         feed = store.get(k);
       if (a.type === "read" && (!mock || feed.updated)) return { feed };
-      function receive(posts: Post[], error?: string) {
+      function receive(posts: Post[], error?: string, profile?: Profile) {
         if (!accounts.has(s.account)) return;
         const old = store.get(k);
-        const next = { posts: merge(old.posts, posts), updated: error ? old.updated : Date.now(), error };
+        const next = {
+          profile: profile ?? old.profile,
+          posts: merge(old.posts, posts),
+          updated: error ? old.updated : Date.now(),
+          error,
+        };
         store.put(k, next);
         if (!app.isPackaged) console.info("Flow: posts", posts.length, "error", !!error);
         if (!main.isDestroyed()) main.webContents.send("feed", k, next);
@@ -116,6 +130,18 @@ async function run(a: Action): Promise<Result> {
             more ? (feed.posts.at(-1)?.time ?? Date.now()) - 60000 : Date.now(),
             feed.updated && !more ? 1 : 30,
           ),
+          undefined,
+          s.user && !s.post
+            ? {
+                user: s.user,
+                name: s.user,
+                bio: "デモ用プロフィール",
+                followers: 120,
+                following: 65,
+                location: "東京",
+                fetched: Date.now(),
+              }
+            : undefined,
         );
         return { feed: store.get(k) };
       }

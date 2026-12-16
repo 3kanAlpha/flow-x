@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { key, link, type Post, type Source } from "../../shared";
+import { key, link, type Post, type Profile, type Source } from "../../shared";
 import { Button } from "./Settings";
 import { detail, get, load, run, save, set, toast, useApp } from "./state";
 export const external = (url: string) => run({ type: "open", url });
@@ -100,6 +100,13 @@ function Body({ p, account }: { p: Post; account: string }) {
   );
 }
 export function Card({ p, account, quote = false }: { p: Post; account: string; quote?: boolean }) {
+  if (p.noticeOnly)
+    return (
+      <article className="noticeOnly">
+        <small>通知 {relative(p.time)}</small>
+        <div className="body">{p.text}</div>
+      </article>
+    );
   const profile = () => detail({ account, user: p.user, post: p });
   return (
     <article
@@ -226,6 +233,56 @@ function thread(posts: Post[], root: string) {
   visit(root, 0);
   return result;
 }
+function ProfileCard({ value, fallback, user }: { value?: Profile; fallback?: Post; user: string }) {
+  const p = value ?? fallback;
+  function photo(url: string, alt: string, css: string) {
+    return (
+      <button className={css} onClick={() => set({ image: { index: 0, images: [url] } })}>
+        <img src={url} alt={alt} />
+      </button>
+    );
+  }
+  return (
+    <section className="profile">
+      {value?.banner && photo(value.banner, "ヘッダー画像", "cover")}
+      <div className="flex items-center gap-3">
+        {p?.avatar && photo(p.avatar, "プロフィール画像", "portrait")}
+        <div className="min-w-0">
+          <strong>{p?.name ?? user}</strong>
+          {p?.verified && <BadgeCheck className="inline blue" />}
+          {p?.locked && <LockKeyhole className="inline" />}
+          <p>@{user}</p>
+        </div>
+      </div>
+      {p?.bio && <div className="my-3 whitespace-pre-wrap">{p.bio}</div>}
+      {value?.location && <p>所在地　{value.location}</p>}
+      {value?.website && (
+        <button className="inlineLink" onClick={() => external(value.website ?? "")}>
+          {value.website}
+        </button>
+      )}
+      {value?.joined && (
+        <p>{new Date(value.joined).toLocaleDateString("ja-JP", { year: "numeric", month: "long" })}に登録</p>
+      )}
+      {value ? (
+        <div className="flex flex-wrap gap-4 mt-3">
+          {value.following !== undefined && (
+            <span>
+              <b>{value.following.toLocaleString()}</b> フォロー中
+            </span>
+          )}
+          {value.followers !== undefined && (
+            <span>
+              <b>{value.followers.toLocaleString()}</b> フォロワー
+            </span>
+          )}
+        </div>
+      ) : (
+        <small>「Xで読み込む」でプロフィールを取得できます。</small>
+      )}
+    </section>
+  );
+}
 export function DetailPanel() {
   const { history, index, feeds, config, mock } = useApp();
   const d = history[index];
@@ -239,7 +296,10 @@ export function DetailPanel() {
   useEffect(() => {
     load(s);
   }, [key(s)]);
-  const profile = d.post ?? feed?.posts[0];
+  const fallback = d.post ?? feed?.posts.find((p) => p.user.toLowerCase() === d.user?.toLowerCase());
+  const pinned =
+    d.user && feed?.profile?.pinned ? feed.posts.find((p) => p.id === feed.profile?.pinned) : undefined;
+  const focal = feed?.posts.find((p) => p.id === d.post?.id) ?? d.post;
   return (
     <aside className="detail">
       <header>
@@ -256,21 +316,24 @@ export function DetailPanel() {
       </header>
       <div className="overflow-y-auto">
         {d.user ? (
-          <section className="profile">
-            <strong>{profile?.name ?? d.user}</strong>
-            <p>@{d.user}</p>
-            {profile?.bio}
-          </section>
+          <ProfileCard user={d.user} value={feed?.profile} fallback={fallback} />
         ) : (
-          d.post && <Card p={d.post} account={d.account} />
+          focal && <Card p={focal} account={d.account} />
         )}
         <div className="sub">
           {d.user ? "投稿" : "返信"} · @{config.accounts.find((a) => a.id === d.account)?.handle}
           {!mock && <button onClick={() => load(s, "refresh")}>Xで読み込む</button>}
         </div>
         {feed?.error && <p>{feed.error}</p>}
+        {pinned && (
+          <>
+            <div className="sub">固定ポスト</div>
+            <Card p={pinned} account={d.account} />
+          </>
+        )}
+        {d.user && feed?.profile && !feed.posts.length && <p className="p-4">表示できる投稿はありません。</p>}
         {(d.user
-          ? (feed?.posts ?? []).map((post) => ({ post, depth: 0 }))
+          ? (feed?.posts ?? []).filter((p) => p.id !== pinned?.id).map((post) => ({ post, depth: 0 }))
           : thread(feed?.posts ?? [], d.post?.id ?? "")
         ).map(({ post, depth }) => (
           <div

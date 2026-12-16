@@ -152,7 +152,7 @@ function Timeline({ col: c }: { col: Column }) {
         if (i >= 0) virtual.scrollToIndex(i);
       }
       const p = rows[selected];
-      if (!p) return;
+      if (!p || p.noticeOnly) return;
       if (k === "enter") {
         e.preventDefault();
         detail({ post: p, account: c.account });
@@ -218,6 +218,9 @@ function Timeline({ col: c }: { col: Column }) {
           </Button>
         </div>
       )}
+      {account && c.user && (
+        <button onClick={() => detail({ account: c.account, user: c.user })}>@{c.user} のプロフィール</button>
+      )}
       {feed?.error && <p className="warning">{feed.error}</p>}
       {count > 0 && (
         <button className="new" onClick={latest}>
@@ -231,7 +234,11 @@ function Timeline({ col: c }: { col: Column }) {
           <p>
             {data.length || feed?.posts.length
               ? "フィルターに一致する投稿がありません"
-              : "まだ投稿を読み込んでいません"}
+              : feed?.updated && !feed.error && (c.kind === "通知" || c.kind === "メンション")
+                ? `${c.kind}はありません。`
+                : feed?.profile
+                  ? "表示できる投稿はありません。"
+                  : "まだ投稿を読み込んでいません"}
           </p>
           <button onClick={() => load(c, "refresh")}>{mock ? "更新" : "Xで読み込む"}</button>
         </div>

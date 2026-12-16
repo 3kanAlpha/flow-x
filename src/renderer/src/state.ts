@@ -79,7 +79,7 @@ export async function load(s: Source, type: "read" | "refresh" | "more" = "read"
   pending.add(k);
   try {
     if (!get().mock && type === "refresh")
-      toast(`Xで「${s.kind}」を表示し、読み込み後にX画面を閉じてください。`);
+      toast(`Xで「${s.post ? "ポスト詳細" : s.kind}」を表示し、取得完了後にX画面を閉じてください。`);
     const { feed } = await run({ type, source: s });
     if (feed && get().config.accounts.some((a) => a.id === s.account)) receive(k, feed);
   } finally {

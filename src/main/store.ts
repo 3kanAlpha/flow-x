@@ -59,7 +59,10 @@ export class Store {
       if (now - f.updated > 604800000) this.db.prepare("DELETE FROM feeds WHERE k=?").run(row.k);
       else {
         const posts = f.posts.filter((p) => now - (p.cachedAt ?? f.updated) <= 604800000);
-        if (posts.length !== f.posts.length) this.put(String(row.k), { ...f, posts: merge([], posts) });
+        const expired = f.profile && now - f.profile.fetched > 604800000;
+        if (expired) delete f.profile;
+        if (expired || posts.length !== f.posts.length)
+          this.put(String(row.k), { ...f, posts: merge([], posts) });
       }
     }
   }

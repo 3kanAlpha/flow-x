@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
-import { handle, type Post } from "../shared";
+import { handle, type Post, type Profile } from "../shared";
 
 const object = z.record(z.string(), z.unknown());
 function obj(v: unknown): Record<string, unknown> {
@@ -16,6 +17,36 @@ export function mediaURL(input: unknown, host = "pbs.twimg.com") {
     const url = new URL(str(input));
     if (url.protocol === "https:" && url.host === host && !url.username && !url.password) return url.href;
   } catch {}
+}
+function count(v: unknown) {
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+}
+export function parseProfile(payload: unknown, expected: string): Profile | undefined {
+  const data = obj(obj(payload).data);
+  const user = obj(obj(data.user ?? data.user_result).result);
+  const legacy = obj(user.legacy),
+    core = obj(user.core);
+  const id = handle.safeParse(core.screen_name ?? legacy.screen_name).data;
+  if (!id || id.toLowerCase() !== expected.toLowerCase()) return;
+  const entity = obj(arr(obj(obj(legacy.entities).url).urls)[0]);
+  const website = str(entity.expanded_url ?? legacy.url);
+  const pinned = str(arr(legacy.pinned_tweet_ids_str)[0]);
+  return {
+    user: id,
+    name: str(core.name ?? legacy.name) || id,
+    bio: str(legacy.description ?? obj(user.profile_bio).description),
+    avatar: mediaURL(obj(user.avatar).image_url ?? legacy.profile_image_url_https),
+    banner: mediaURL(legacy.profile_banner_url),
+    location: str(obj(user.location).location ?? legacy.location),
+    website: /^https?:\/\//i.test(website) ? website : undefined,
+    joined: Date.parse(str(core.created_at ?? legacy.created_at)) || undefined,
+    followers: count(legacy.followers_count),
+    following: count(legacy.friends_count),
+    verified: !!(user.is_blue_verified || legacy.verified),
+    locked: !!(obj(user.privacy).protected ?? legacy.protected),
+    pinned: /^\d+$/.test(pinned) ? pinned : undefined,
+    fetched: Date.now(),
+  };
 }
 function post(raw: unknown, depth = 0): Post | undefined {
   if (depth > 2) return;
@@ -68,29 +99,62 @@ function post(raw: unknown, depth = 0): Post | undefined {
     link: str(obj(arr(obj(l.entities).urls)[0]).expanded_url),
   };
 }
+export function emptyNotifications(payload: unknown) {
+  const root = obj(payload),
+    objects = obj(root.globalObjects);
+  if (arr(root.errors).length) return false;
+  const data = obj(root.data),
+    timeline = obj(obj(data.viewer).notifications_timeline);
+  const instructions = arr(obj(root.timeline).instructions ?? obj(timeline.timeline).instructions);
+  const entries = instructions.flatMap((i) => arr(obj(i).entries ?? obj(obj(i).addEntries).entries));
+  if (entries.some((e) => !/^cursor[-_]/i.test(str(obj(e).entryId)))) return false;
+  const emptyMap = (v: unknown) =>
+    v !== null && typeof v === "object" && !Array.isArray(v) && Object.keys(obj(v)).length === 0;
+  return (
+    (emptyMap(objects.tweets) && (!objects.notifications || emptyMap(objects.notifications))) ||
+    instructions.some((i) => Array.isArray(obj(i).entries) || Array.isArray(obj(obj(i).addEntries).entries))
+  );
+}
+export function notification(text: string, id: string, time: number): Post {
+  const hash = createHash("sha256")
+    .update(id || text)
+    .digest("hex")
+    .slice(0, 24);
+  return {
+    noticeOnly: true,
+    id: `notice-${hash}`,
+    user: "",
+    name: "通知",
+    text,
+    media: [],
+    time: Number.isFinite(time) ? time : 0,
+  };
+}
 function legacyNotifications(payload: unknown) {
   const objects = obj(obj(payload).globalObjects),
     users = obj(objects.users),
     tweets = obj(objects.tweets);
-  const entries = Object.values(obj(objects.notifications));
+  const entries = Object.entries(obj(objects.notifications));
   const result: Post[] = [];
-  for (const value of entries) {
+  for (const [key, value] of entries) {
     const item = obj(value),
       message = str(obj(item.message).text);
     const template = obj(obj(item.template).aggregateUserActionsV1);
-    const target = str(obj(obj(arr(template.targetObjects)[0]).tweet).id);
+    const ref = obj(obj(arr(template.targetObjects)[0]).tweet);
+    const target = str(ref.id_str ?? ref.id);
     const tweet = obj(tweets[target]);
     const author = obj(users[str(tweet.user_id_str)]);
     const p = post({ legacy: tweet, core: { user_results: { result: { legacy: author } } } });
     if (p && message) result.push({ ...p, notice: message, time: Number(item.timestampMs) || p.time });
+    else if (message) result.push(notification(message, key, Number(item.timestampMs)));
   }
-  if (!entries.length)
-    for (const value of Object.values(tweets)) {
-      const tweet = obj(value),
-        author = obj(users[str(tweet.user_id_str)]);
-      const p = post({ legacy: tweet, core: { user_results: { result: { legacy: author } } } });
-      if (p) result.push(p);
-    }
+  const notified = new Set(result.map((p) => p.id));
+  for (const value of Object.values(tweets)) {
+    const tweet = obj(value),
+      author = obj(users[str(tweet.user_id_str)]);
+    const p = post({ legacy: tweet, core: { user_results: { result: { legacy: author } } } });
+    if (p && !notified.has(p.id) && (!entries.length || p.reply)) result.push(p);
+  }
   return result;
 }
 export function parse(payload: unknown) {
@@ -103,6 +167,22 @@ export function parse(payload: unknown) {
     }
     const o = v as Record<string, unknown>;
     const promoted = ad || !!o.promotedMetadata || str(o.entryId).startsWith("promoted-");
+    if (o.itemType === "TimelineNotification" || o.__typename === "TimelineNotification") {
+      const text =
+        str(obj(o.notification).message) ||
+        str(obj(obj(o.notification).message).text) ||
+        str(obj(o.message).text) ||
+        str(obj(o.richMessage).text);
+      if (text) {
+        const n = notification(text, str(o.id), Number(o.timestampMs));
+        found.set(n.id, n);
+      }
+    }
+    if (o.__typename === "Tweet" || o.__typename === "TweetWithVisibilityResults") {
+      const p = post(o);
+      if (p) found.set(p.id, { ...p, ad: promoted });
+      return;
+    }
     if (o.tweet_results || o.tweetResult) {
       const p = post(obj(o.tweet_results ?? o.tweetResult).result);
       if (p) found.set(p.id, { ...p, ad: promoted });

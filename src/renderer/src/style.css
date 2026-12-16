@@ -401,6 +401,33 @@ video {
   padding: 14px;
   border-bottom: 1px solid var(--line);
 }
+.profile {
+  overflow-wrap: anywhere;
+}
+.profile .cover,
+.profile .portrait {
+  padding: 0;
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+.profile .cover {
+  width: 100%;
+}
+.profile .portrait {
+  width: 64px;
+  height: 64px;
+  flex: none;
+  border-radius: 50%;
+}
+.profile img {
+  object-fit: cover;
+  width: 100%;
+  height: 100%;
+}
+.noticeOnly {
+  cursor: text;
+  white-space: pre-wrap;
+}
 .profile strong {
   font-size: 19px;
 }

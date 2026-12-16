@@ -98,14 +98,27 @@ export type Post = {
   reply?: string;
   stats?: string[];
   notice?: string;
+  noticeOnly?: boolean;
   ad?: boolean;
   bio?: string;
   link?: string;
 };
-export type Feed = { posts: Post[]; updated: number; error?: string };
+export type Profile = Pick<Post, "user" | "name" | "avatar" | "verified" | "locked" | "bio"> & {
+  banner?: string;
+  location?: string;
+  website?: string;
+  joined?: number;
+  followers?: number;
+  following?: number;
+  pinned?: string;
+  fetched: number;
+};
+export type Feed = { profile?: Profile; posts: Post[]; updated: number; error?: string };
 export type Position = { top: string; read: string; offset: number };
 export function key(s: Source) {
-  return [s.account, s.kind, s.user.toLowerCase(), s.post || ""].join(":");
+  return [s.account, s.kind === "自分の投稿" ? "ユーザー" : s.kind, s.user.toLowerCase(), s.post || ""].join(
+    ":",
+  );
 }
 export const link = (p: Post) => `https://x.com/${p.user}/status/${p.id}`;
 export type Action =
