@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { matcher } from "../renderer/src/state";
 import { blank, defaults, key, type Source, schema } from "../shared";
 import { samples } from "./mock";
-import { mediaURL, merge, parse } from "./posts";
+import { emptyNotifications, mediaURL, merge, parse, parseProfile } from "./posts";
 import { Store } from "./store";
 
 const s: Source = { kind: "おすすめ", user: "", account: crypto.randomUUID() };
@@ -15,6 +15,43 @@ const tweet = {
   core: { user_results: { result: { core: { screen_name: "sample", name: "空" } } } },
 };
 describe("X応答の正規化", () => {
+  it("投稿ゼロでも対象のプロフィールだけを取得する", () => {
+    const data = {
+      data: {
+        user: {
+          result: {
+            core: { screen_name: "FlowTest", name: "テスト" },
+            legacy: {
+              followers_count: 0,
+              friends_count: 32,
+              location: "日本",
+              pinned_tweet_ids_str: ["42"],
+              url: "javascript:fake",
+              profile_banner_url: "https://example.com/invalid",
+            },
+          },
+        },
+      },
+    };
+    expect(parseProfile(data, "flowtest")).toMatchObject({
+      user: "FlowTest",
+      following: 32,
+      followers: 0,
+      location: "日本",
+      pinned: "42",
+      website: undefined,
+      banner: undefined,
+    });
+    expect(parseProfile(data, "other")).toBeUndefined();
+    expect(parseProfile(null, "test")).toBeUndefined();
+  });
+  it("自分の投稿とプロフィールは同一アカウント内だけで共有する", () => {
+    const own: Source = { ...s, kind: "自分の投稿", user: "Alice" };
+    const other: Source = { ...s, kind: "ユーザー", user: "alice" };
+    expect(key(own)).toBe(key(other));
+    expect(key(own)).not.toBe(key({ ...other, account: crypto.randomUUID() }));
+  });
+
   it("欠損項目や削除済みの投稿を読み飛ばす", () => {
     expect(
       parse([null, {}, { tweet_results: { result: {} } }, { tweet_results: { result: tweet } }]),
@@ -25,6 +62,22 @@ describe("X応答の正規化", () => {
       tweet_results: { result: { ...tweet, quoted_status_result: { result: { ...tweet, rest_id: "2" } } } },
     };
     expect(parse([item, item])).toMatchObject([{ id: "42", quote: { id: "2" } }]);
+  });
+  it("空の通知一覧と未対応の形式、取得エラーを区別する", () => {
+    expect(emptyNotifications({ globalObjects: { tweets: {}, notifications: {} } })).toBe(true);
+    expect(emptyNotifications({ timeline: { instructions: [{ addEntries: { entries: [] } }] } })).toBe(true);
+    expect(emptyNotifications({ globalObjects: { tweets: {}, notifications: { unrecognized: {} } } })).toBe(
+      false,
+    );
+    expect(emptyNotifications({ globalObjects: { tweets: {} }, errors: [{ code: 1 }] })).toBe(false);
+    expect(emptyNotifications({})).toBe(false);
+  });
+  it("ポストのないフォロー通知を保持し、同じIDを重複させない", () => {
+    const rows = parse({
+      globalObjects: { notifications: { abc: { message: { text: "フォローされました" } } } },
+    });
+    expect(rows).toMatchObject([{ noticeOnly: true, text: "フォローされました" }]);
+    expect(merge(rows, rows)).toHaveLength(1);
   });
   it("通知からポストと時刻を取り出す", () => {
     const payload = {
