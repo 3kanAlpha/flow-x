@@ -28,7 +28,11 @@ export const visibleScript = String.raw`(()=>{
   const name=author?.innerText.split('\n')[0]||Array.from(card.querySelectorAll('a')).find(a=>a.pathname==='/'+match[1]&&a.innerText.trim())?.innerText.split('\n')[0]
   const body=text?.innerText||card.innerText
   if(!body&&!photos.length)continue
-  rows.push({id:match[2],user:match[1],name:name||match[1],text:body.slice(0,30000),time:card.querySelector('time')?.dateTime||'',avatar:card.querySelector('img[src^="https://pbs.twimg.com/profile_images/"]')?.src,photos})
+  const stats=['[data-testid="reply"]','[data-testid="retweet"],[data-testid="unretweet"]','[data-testid="like"],[data-testid="unlike"]','a[href$="/analytics"]'].map(selector=>{
+   const action=card.querySelector(selector)
+   return (action?.getAttribute('aria-label')||action?.innerText||'').match(/[0-9][0-9,.]*[0-9KMB万億]?/i)?.[0]||'–'
+  })
+  rows.push({stats,id:match[2],user:match[1],name:name||match[1],text:body.slice(0,30000),time:card.querySelector('time')?.dateTime||'',avatar:card.querySelector('img[src^="https://pbs.twimg.com/profile_images/"]')?.src,photos})
   if(rows.length>=60)break
  }
  return {selected:selected?.innerText.trim()||'',rows,links:links.length,articles:root.querySelectorAll('article,[role="article"]').length}
@@ -45,6 +49,7 @@ const data = z.object({
         name: z.string(),
         text: z.string(),
         time: z.string(),
+        stats: z.array(z.string().max(32)).length(4).optional(),
         avatar: z.string().optional(),
         photos: z.array(z.string()).max(4),
       }),
@@ -60,6 +65,7 @@ export function visiblePosts(raw: unknown) {
       : undefined;
   const posts: Post[] = page.rows.map((r) => ({
     visibleOnly: true,
+    stats: r.stats,
     id: r.id,
     user: r.user,
     name: r.name,

@@ -14,10 +14,32 @@ async function main() {
     const click = (name) => p.getByRole("button", { name, exact: true }).first().click();
     await app.evaluate(({ app }) => {
       let offline = false;
+      let sessions = 0;
+      let secondVisits = 0;
       app.on("web-contents-created", (_, wc) => {
         const ses = wc.session;
         if (ses.protocol.isProtocolHandled("https")) return;
+        const number = ++sessions;
         ses.protocol.handle("https", (req) => {
+          if (number === 2 && new URL(req.url).pathname === "/home" && ++secondVisits > 1) {
+            return new Response(
+              '<main><span role="tab" aria-selected="true">For you</span><article><a href="/mock/status/987"><time datetime="2026-01-01T12:00:00Z">now</time></a><div data-testid="tweetText">Second account post</div><button data-testid="like" aria-label="123 likes"></button></article></main>',
+              { headers: { "content-type": "text/html" } },
+            );
+          }
+          if (number === 2)
+            return new Response(
+              '<main>Timeline</main><a data-testid="AppTabBar_Profile_Link" href="/i/user/123"></a><button data-testid="SideNav_AccountSwitcher_Button"></button>',
+              { headers: { "content-type": "text/html" } },
+            );
+          if (number === 3)
+            return new Response('<a data-testid="AppTabBar_Profile_Link" href="/SECOND"></a>', {
+              headers: { "content-type": "text/html" },
+            });
+          if (number === 4)
+            return new Response("<button onclick=\"history.pushState(null,'/','/third')\">Profile</button>", {
+              headers: { "content-type": "text/html" },
+            });
           const url = new URL(req.url);
           const op = url.pathname.split("/").pop();
           if (op === "home" && offline) return Response.error();
@@ -35,7 +57,14 @@ async function main() {
           if (url.searchParams.has("none"))
             return Response.json({ globalObjects: { tweets: {}, notifications: {} } });
           if (url.searchParams.has("empty")) return Response.json({});
-          if (op === "HomeTimeline") return Response.json(tweet("42", "表示確認テスト"));
+          if (op === "HomeTimeline") {
+            const example = tweet("42", "");
+            const value = example.tweet_results.result;
+            value.legacy = {};
+            value.details = { full_text: "表示確認テスト", created_at_ms: "1700000000000" };
+            value.counts = { reply_count: 2, retweet_count: 3, favorite_count: 456 };
+            return Response.json(example);
+          }
           if (op === "HomeLatestTimeline") return Response.json(tweet("43", "フォロー中の投稿"));
           if (op === "TweetDetail")
             return Response.json([
@@ -101,12 +130,46 @@ async function main() {
     await click("アカウントを追加");
     await click("アカウントを追加");
     await p.locator("fieldset").waitFor();
+    // 2件目ではタイムラインが先に出て、IDが描画された直後にユーザーが閉じる。
+    const secondWindow = app.waitForEvent("window");
+    await click("アカウントを追加");
+    const second = await secondWindow;
+    await second.getByText("Timeline").waitFor();
+    await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL() === "https://x.com/home");
+      return win.webContents
+        .executeJavaScript(`document.querySelector('button').innerText='@second'`)
+        .then(() => win.close());
+    });
+    await p.locator("fieldset").nth(1).waitFor();
+    await click("アカウントを追加");
+    await p.getByText("このアカウントはすでに追加されています。").waitFor();
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, "settings.json"), "utf8"));
+    if (
+      saved.accounts.map((a) => a.handle).join(",") !== "test,second" ||
+      saved.accounts[0].id === saved.accounts[1].id
+    )
+      throw Error("2アカウントの保存に失敗しました");
+
+    // 自動識別できないプロフィールでは、確認画面で同意した場合だけ登録する。
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async (_win, opts) => ({
+        response: opts.message.includes("@third ") || opts.message.includes("@second ") ? 0 : 2,
+      });
+    });
+    const manual = app.waitForEvent("window");
+    await click("アカウントを追加");
+    const profile = await manual;
+    await profile.getByText("Profile").click();
+    await p.locator("fieldset").nth(2).waitFor();
+    await p.getByText("@third", { exact: true }).waitFor();
     await click("閉じる");
     await click("追加メニュー");
     await click("おすすめ");
     await click("追加");
     await click("Xで読み込む");
     await p.getByText("表示確認テスト").waitFor();
+    await p.locator(".column .stats").getByText("456", { exact: true }).waitFor();
     const closeX = async () => {
       await app.evaluate(({ BrowserWindow }) => {
         for (const w of BrowserWindow.getAllWindows())
@@ -133,12 +196,12 @@ async function main() {
     await p.getByText("固定された投稿").waitFor();
     await closeX();
     await click("閉じる");
-    async function add(kind) {
+    const add = async (kind) => {
       await click("追加メニュー");
       await click(kind);
       await click("追加");
       await p.locator(".column").last().getByRole("button", { name: "Xで読み込む" }).click();
-    }
+    };
     await add("フォロー中");
     await p.getByText(/\[TAB\]/).waitFor();
     const x = app.windows().find((win) => win.url().startsWith("https:"));
@@ -169,6 +232,14 @@ async function main() {
       .click();
     await p.getByText("メンションテスト").waitFor();
     await closeX();
+    await click("追加メニュー");
+    await p.locator("form select").first().selectOption({ index: 2 });
+    await click("おすすめ");
+    await click("追加");
+    await p.locator(".column").last().getByRole("button", { name: "Xで読み込む" }).click();
+    await p.locator(".column").last().getByText("Second account post").waitFor({ timeout: 11000 });
+    await closeX();
+    await p.locator(".column").last().locator(".stats").getByText("123").waitFor();
     // カラムの再取得でページ遷移が失敗しても画面を破棄せず、前回の一覧を残す。
     await p.locator(".column").nth(1).getByRole("button", { name: "更新", exact: true }).click();
     await p.getByText(/\[NAV/).waitFor();

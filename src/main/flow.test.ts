@@ -52,6 +52,38 @@ describe("X応答の正規化", () => {
     expect(key(own)).not.toBe(key({ ...other, account: crypto.randomUUID() }));
   });
 
+  it("detailsとcountsに分かれた投稿を本文・日時・件数を含めて変換する", () => {
+    const modern = {
+      ...tweet,
+      legacy: {},
+      details: { full_text: "本文 https://t.co/example", created_at_ms: "1700000000000" },
+      counts: { favorite_count: 0, reply_count: 4, retweet_count: 9 },
+      views: { count: "120" },
+      url_entities: [{ url: "https://t.co/example", expanded_url: "https://example.org/" }],
+    };
+    const rows = parse({ tweet_results: { result: modern } });
+    expect(rows).toMatchObject([
+      { text: "本文 https://example.org/", time: 1700000000000, stats: ["4", "9", "0", "120"] },
+    ]);
+  });
+  it("新形式の引用とリポスト、本文なしの画像を維持する", () => {
+    const picture = {
+      ...tweet,
+      legacy: { entities: { media: [{ media_url_https: "https://pbs.twimg.com/media/picture" }] } },
+    };
+    const quote = { ...tweet, rest_id: "43", quoted_tweet_results: { result: picture } };
+    const rt = { ...tweet, rest_id: "44", legacy: { retweeted_status_results: { result: quote } } };
+    expect(parse({ tweet_results: { result: rt } })).toMatchObject([
+      {
+        id: "43",
+        rt: "sample",
+        quote: { id: "42", media: [{ url: "https://pbs.twimg.com/media/picture" }] },
+      },
+    ]);
+  });
+  it("投稿者と表示回数しか変換できないデータを成功として返さない", () => {
+    expect(parse({ tweet_results: { result: { ...tweet, legacy: {}, views: { count: "1" } } } })).toEqual([]);
+  });
   it("欠損項目や削除済みの投稿を読み飛ばす", () => {
     expect(
       parse([null, {}, { tweet_results: { result: {} } }, { tweet_results: { result: tweet } }]),
@@ -125,6 +157,13 @@ describe("X応答の正規化", () => {
     expect(mediaURL("https://pbs.twimg.com.fake.example/a")).toBeUndefined();
     expect(mediaURL("file:///x")).toBeUndefined();
   });
+  it("表示からの再取得で欠けた数値を補い、通常の応答を優先する", () => {
+    const original = { ...samples(s, Date.now(), 1)[0], text: "本来の投稿", stats: ["1", "2", "0", "4"] };
+    const preview = { ...original, visibleOnly: true, text: "画面", stats: ["–", "–", "7", "–"] };
+    expect(merge([{ ...preview, stats: undefined }], [preview])[0].stats?.[2]).toBe("7");
+    expect(merge([preview], [original])[0]).toEqual(original);
+    expect(merge([original], [preview])[0]).toEqual(original);
+  });
   it("同一IDは新しい情報を優先する", () => {
     const rows = samples(s, Date.now(), 2);
     expect(merge(rows, [{ ...rows[0], text: "更新" }]).map((v) => v.text)).toEqual(["更新", rows[1].text]);
@@ -158,10 +197,25 @@ describe("設定とキャッシュ", () => {
       posts: [{ ...samples(s, 1, 1)[0], cachedAt: 1 }, ...samples(s, Date.now(), 1)],
       updated: Date.now(),
     });
+    a.put("missing", {
+      updated: Date.now(),
+      posts: [
+        {
+          id: "42",
+          name: "テスト",
+          user: "test",
+          text: "",
+          media: [],
+          time: 0,
+          stats: ["–", "–", "–", "10"],
+        },
+      ],
+    });
     a.put("expired", { posts: samples(s, Date.now()), updated: 1 });
     a.db.close();
     const b = new Store(dir);
     expect(b.config).toEqual(c);
+    expect(b.get("missing")).toMatchObject({ updated: 0, posts: [] });
     expect(b.get("partial").posts).toHaveLength(1);
     expect(b.position("abc")).toEqual(pos);
     expect(b.get("expired").posts).toHaveLength(0);

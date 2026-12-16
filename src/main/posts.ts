@@ -59,16 +59,27 @@ function post(raw: unknown, depth = 0): Post | undefined {
   const user = handle.safeParse(c.screen_name ?? a.screen_name).data;
   const id = str(t.rest_id ?? l.id_str);
   if (!user || !/^\d+$/.test(id)) return;
-  const rt = post(obj(l.retweeted_status_result).result, depth + 1);
+  // アカウントにより投稿情報が legacy と details / counts に分かれる。
+  const details = obj(t.details),
+    counts = obj(t.counts);
+  const rt = post(
+    obj(l.retweeted_status_result ?? l.retweeted_status_results ?? t.retweeted_status_results).result,
+    depth + 1,
+  );
   if (rt) return { ...rt, rt: user };
   const note = obj(obj(obj(t.note_tweet).note_tweet_results).result);
-  let text = str(note.text ?? l.full_text);
-  for (const entry of arr(obj(l.entities).urls)) {
+  let text = str(note.text) || str(details.full_text) || str(l.full_text);
+  const urls = arr(t.url_entities).length ? arr(t.url_entities) : arr(obj(l.entities).urls);
+  for (const entry of urls) {
     const e = obj(entry);
     if (e.url && e.expanded_url) text = text.replace(str(e.url), str(e.expanded_url));
   }
   const media: Post["media"] = [];
-  for (const entry of arr(obj(l.extended_entities).media)) {
+  const candidates =
+    [obj(l.extended_entities).media, t.media_entities, obj(l.entities).media]
+      .map(arr)
+      .find((v) => v.length) ?? [];
+  for (const entry of candidates) {
     const e = obj(entry),
       url = mediaURL(e.media_url_https);
     if (!url) continue;
@@ -79,6 +90,13 @@ function post(raw: unknown, depth = 0): Post | undefined {
     media.push({ url, video: mediaURL(mp4?.url, "video.twimg.com"), gif: e.type === "animated_gif" });
     if (e.url) text = text.replace(str(e.url), "");
   }
+  const timestamp = Number(details.created_at_ms);
+  const created =
+    Number.isFinite(timestamp) && timestamp > 0 && timestamp < 8640000000000000
+      ? timestamp
+      : Date.parse(str(l.created_at)) || 0;
+  const quote = post(obj(t.quoted_status_result ?? t.quoted_tweet_results).result, depth + 1);
+  if (!text.trim() && !media.length && !quote) return;
   return {
     id,
     user,
@@ -89,14 +107,17 @@ function post(raw: unknown, depth = 0): Post | undefined {
     bio: str(a.description),
     text: text.replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">").trim(),
     media,
-    time: Date.parse(str(l.created_at)) || 0,
-    reply: str(l.in_reply_to_screen_name),
-    parent: str(l.in_reply_to_status_id_str),
-    quote: post(obj(t.quoted_status_result).result, depth + 1),
-    stats: [l.reply_count, l.retweet_count, l.favorite_count, obj(t.views).count].map((n) =>
-      String(n ?? "–"),
-    ),
-    link: str(obj(arr(obj(l.entities).urls)[0]).expanded_url),
+    time: created,
+    reply: str(l.in_reply_to_screen_name ?? details.in_reply_to_screen_name),
+    parent: str(l.in_reply_to_status_id_str ?? details.in_reply_to_status_id_str),
+    quote,
+    stats: [
+      counts.reply_count ?? l.reply_count,
+      counts.retweet_count ?? l.retweet_count,
+      counts.favorite_count ?? l.favorite_count,
+      obj(t.views).count,
+    ].map((n) => String(n ?? "–")),
+    link: str(obj(urls[0]).expanded_url),
   };
 }
 export function emptyNotifications(payload: unknown) {
@@ -192,10 +213,29 @@ export function parse(payload: unknown) {
   }
   visit(payload, 0);
   for (const p of legacyNotifications(payload)) found.set(p.id, p);
-  return [...found.values()];
+  return [...found.values()].filter((p) => !incomplete(p));
+}
+export function incomplete(p: Post) {
+  return (
+    !p.text &&
+    !p.time &&
+    !p.quote &&
+    !p.media.length &&
+    !p.notice &&
+    !p.noticeOnly &&
+    p.stats?.slice(0, 3).every((n) => n === "–")
+  );
 }
 export function merge(current: Post[], next: Post[]) {
-  return [...new Map([...current, ...next].map((p) => [p.id, p])).values()]
-    .sort((a, b) => b.time - a.time)
-    .slice(0, 2000);
+  const byId = new Map(current.map((p) => [p.id, p]));
+  for (const post of next) {
+    const old = byId.get(post.id);
+    if (old && post.visibleOnly && !old.visibleOnly) continue;
+    // 通常の応答で画像や数値が省略されていれば、画面から取得済みの情報で補う。
+    if (old?.visibleOnly) {
+      const stats = post.stats?.map((n, i) => (n === "–" ? (old.stats?.[i] ?? n) : n)) ?? old.stats;
+      byId.set(post.id, { ...post, stats, media: post.media.length ? post.media : old.media });
+    } else byId.set(post.id, post);
+  }
+  return [...byId.values()].sort((a, b) => b.time - a.time).slice(0, 2000);
 }

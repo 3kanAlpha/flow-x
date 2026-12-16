@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type Config, defaults, type Feed, type Position, schema } from "../shared";
-import { merge } from "./posts";
+import { incomplete, merge } from "./posts";
 export class Store {
   db: DatabaseSync;
   config: Config;
@@ -58,7 +58,9 @@ export class Store {
       const f: Feed = JSON.parse(String(row.v));
       if (now - f.updated > 604800000) this.db.prepare("DELETE FROM feeds WHERE k=?").run(row.k);
       else {
-        const posts = f.posts.filter((p) => now - (p.cachedAt ?? f.updated) <= 604800000);
+        // 旧版が変換できず、IDと表示回数しか残っていない投稿は再取得の対象に戻す。
+        const posts = f.posts.filter((p) => !incomplete(p) && now - (p.cachedAt ?? f.updated) <= 604800000);
+        if (!posts.length && f.posts.length && !f.profile) f.updated = 0;
         const expired = f.profile && now - f.profile.fetched > 604800000;
         if (expired) delete f.profile;
         if (expired || posts.length !== f.posts.length)

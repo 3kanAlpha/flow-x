@@ -114,10 +114,7 @@ async function run(a: Action): Promise<Result> {
         const old = store.get(k);
         const next = {
           profile: profile ?? old.profile,
-          posts: merge(
-            old.posts,
-            posts.filter((p) => !p.visibleOnly || !old.posts.some((prev) => prev.id === p.id)),
-          ),
+          posts: merge(old.posts, posts),
           updated: error ? old.updated : Date.now(),
           error,
         };
