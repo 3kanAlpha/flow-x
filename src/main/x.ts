@@ -1,9 +1,9 @@
 import { BrowserWindow, session } from "electron";
 import { handle, type Post, type Source } from "../shared";
 import { parse } from "./posts";
-export const partition = (id: string) => session.fromPartition("persist:flow-" + id);
+export const partition = (id: string) => session.fromPartition(`persist:flow-${id}`);
 export function route(s: Source) {
-  if (s.post) return "/i/status/" + s.post;
+  if (s.post) return `/i/status/${s.post}`;
   switch (s.kind) {
     case "通知":
       return "/notifications";
@@ -11,7 +11,7 @@ export function route(s: Source) {
       return "/notifications/mentions";
     case "自分の投稿":
     case "ユーザー":
-      return "/" + s.user;
+      return `/${s.user}`;
     default:
       return "/home";
   }
@@ -92,14 +92,30 @@ export async function observe(s: Source, expected: string, receive: (posts: Post
     if (!received) receive([], "対応するデータを確認できません。更新からXで対象のタブを開いてください。");
   });
   try {
+    // 最初のナビゲーション前は Network.enable の応答が返らないため、先に描画先を初期化する。
+    await win.loadURL("about:blank");
     d.attach("1.3");
-    await d.sendCommand("Network.enable");
+    await Promise.race([
+      d.sendCommand("Network.enable"),
+      new Promise((_, reject) => setTimeout(() => reject(Error()), 8000)),
+    ]);
     d.on("message", async (_, method, p) => {
       if (method === "Network.responseReceived") {
         const u = new URL(p.response.url);
-        if (u.origin !== "https://x.com" || !u.pathname.startsWith("/i/api/graphql/")) return;
-        if (!(s.post ? ["TweetDetail"] : operations[s.kind]).includes(u.pathname.split("/").pop() || ""))
+        if (u.origin !== "https://x.com") return;
+        const legacy =
+          !s.post &&
+          ((s.kind === "通知" && u.pathname === "/i/api/2/notifications/all.json") ||
+            (s.kind === "メンション" && u.pathname === "/i/api/2/notifications/mentions.json"));
+        const graph =
+          u.pathname.startsWith("/i/api/graphql/") &&
+          (s.post ? ["TweetDetail"] : operations[s.kind]).includes(u.pathname.split("/").pop() || "");
+        if (!legacy && !graph) return;
+        if (p.response.status === 401 || p.response.status === 403) {
+          received = true;
+          receive([], "Xでアカウントと閲覧権限を確認してください。");
           return;
+        }
         if (p.response.status === 429) {
           received = true;
           receive([], "利用制限中です。時間をおいてください。");
@@ -127,7 +143,7 @@ export async function observe(s: Source, expected: string, receive: (posts: Post
             const target = route(s).toLowerCase();
             if (
               user.toLowerCase() !== expected.toLowerCase() ||
-              !(s.post ? path.endsWith("/status/" + s.post) : path === target)
+              !(s.post ? path.endsWith(`/status/${s.post}`) : path === target)
             )
               return;
             received = true;
@@ -140,7 +156,7 @@ export async function observe(s: Source, expected: string, receive: (posts: Post
         if (!win.isDestroyed()) receive([], "Xの表示データを解析できませんでした。");
       }
     });
-    await win.loadURL("https://x.com" + route(s));
+    await win.loadURL(`https://x.com${route(s)}`);
   } catch {
     if (!win.isDestroyed()) win.destroy();
     throw new Error("Xの閲覧画面を開けませんでした。");

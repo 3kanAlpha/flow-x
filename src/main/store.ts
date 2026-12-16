@@ -32,8 +32,8 @@ export class Store {
       "filters.json": { version: 1, filter },
     })) {
       const path = join(this.dir, name);
-      writeFileSync(path + ".tmp", JSON.stringify(value, null, 2));
-      renameSync(path + ".tmp", path);
+      writeFileSync(`${path}.tmp`, JSON.stringify(value, null, 2));
+      renameSync(`${path}.tmp`, path);
     }
     this.config = config;
   }
@@ -42,9 +42,15 @@ export class Store {
     return row ? JSON.parse(String(row.v)) : { posts: [], updated: 0 };
   }
   put(k: string, feed: Feed) {
-    this.db.prepare("INSERT OR REPLACE INTO feeds VALUES(?,?)").run(k, JSON.stringify(feed));
+    this.db.prepare("INSERT OR REPLACE INTO feeds VALUES(?,?)").run(
+      k,
+      JSON.stringify({
+        ...feed,
+        posts: feed.posts.map((p) => ({ ...p, cachedAt: p.cachedAt ?? feed.updated })),
+      }),
+    );
     if (feed.error)
-      appendFileSync(join(this.dir, "logs", "flow.log"), new Date().toISOString() + " " + feed.error + "\n");
+      appendFileSync(join(this.dir, "logs", "flow.log"), `${new Date().toISOString()} ${feed.error}\n`);
   }
   prune() {
     const now = Date.now();
@@ -52,7 +58,7 @@ export class Store {
       const f: Feed = JSON.parse(String(row.v));
       if (now - f.updated > 604800000) this.db.prepare("DELETE FROM feeds WHERE k=?").run(row.k);
       else {
-        const posts = f.posts.filter((p) => !p.time || now - p.time <= 604800000);
+        const posts = f.posts.filter((p) => now - (p.cachedAt ?? f.updated) <= 604800000);
         if (posts.length !== f.posts.length) this.put(String(row.k), { ...f, posts: merge([], posts) });
       }
     }
@@ -63,7 +69,7 @@ export class Store {
     return row ? JSON.parse(String(row.v)) : undefined;
   }
   remove(id: string) {
-    this.db.prepare("DELETE FROM feeds WHERE k LIKE ?").run(id + ":%");
+    this.db.prepare("DELETE FROM feeds WHERE k LIKE ?").run(`${id}:%`);
     for (const space of this.config.spaces)
       for (const c of space.columns)
         if (c.account === id) this.db.prepare("DELETE FROM positions WHERE k=?").run(c.id);

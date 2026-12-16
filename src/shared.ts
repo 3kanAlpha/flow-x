@@ -87,6 +87,8 @@ export type Post = {
   user: string;
   text: string;
   time: number;
+  cachedAt?: number;
+  parent?: string;
   avatar?: string;
   verified?: boolean;
   locked?: boolean;
@@ -105,7 +107,7 @@ export type Position = { top: string; read: string; offset: number };
 export function key(s: Source) {
   return [s.account, s.kind, s.user.toLowerCase(), s.post || ""].join(":");
 }
-export const link = (p: Post) => "https://x.com/" + p.user + "/status/" + p.id;
+export const link = (p: Post) => `https://x.com/${p.user}/status/${p.id}`;
 export type Action =
   | { type: "init" }
   | { type: "save"; config: Config }

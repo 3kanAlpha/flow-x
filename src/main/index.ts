@@ -21,10 +21,15 @@ import { Store } from "./store";
 import { login, observe, partition, windows } from "./x";
 
 declare const __MOCK__: boolean;
-const mock = __MOCK__;
+const mock = __MOCK__ || (!app.isPackaged && process.env.FLOW_TEST_MOCK === "1");
 app.setName("Flow");
-app.setPath("userData", join(app.getPath("appData"), mock ? "Flow-Mock" : "Flow"));
-if (!app.requestSingleInstanceLock()) app.quit();
+app.setPath(
+  "userData",
+  !app.isPackaged && process.env.FLOW_TEST_DIR
+    ? process.env.FLOW_TEST_DIR
+    : join(app.getPath("appData"), mock ? "Flow-Mock" : "Flow"),
+);
+if (!app.requestSingleInstanceLock()) app.exit(0);
 let store: Store,
   main: BrowserWindow,
   tray: Tray,
@@ -52,9 +57,15 @@ async function run(a: Action): Promise<Result> {
       const old = accounts.get(id);
       if (a.id && !old) throw Error();
       if (windows.has(id)) return { error: "開いているX画面を閉じてください。" };
-      const handle = mock ? (old?.handle ?? "demo_" + id.slice(0, 5)) : await login(id, old?.handle);
+      const handle = mock
+        ? (old?.handle ?? `demo_${id.slice(0, 5)}`)
+        : await login(id, old?.handle).catch(async (err) => {
+            if (!old) await partition(id).clearStorageData();
+            throw err;
+          });
       const account = old ?? { id, handle, color: "#479aff", notify: false };
       accounts.set(id, account);
+      if (!app.isPackaged) console.info("Flow: account ready");
       return { account };
     }
     case "remove": {
@@ -78,7 +89,7 @@ async function run(a: Action): Promise<Result> {
         account = accounts.get(s.account);
       if (!account) return { error: "アカウント未設定" };
       if (s.kind === "自分の投稿") s.user = account.handle;
-      if (s.kind === "ユーザー" && !s.user) throw Error();
+      if (s.kind === "ユーザー" && !s.user && !s.post) throw Error();
       const k = key(s),
         feed = store.get(k);
       if (a.type === "read" && (!mock || feed.updated)) return { feed };
@@ -87,6 +98,7 @@ async function run(a: Action): Promise<Result> {
         const old = store.get(k);
         const next = { posts: merge(old.posts, posts), updated: error ? old.updated : Date.now(), error };
         store.put(k, next);
+        if (!app.isPackaged) console.info("Flow: posts", posts.length, "error", !!error);
         if (!main.isDestroyed()) main.webContents.send("feed", k, next);
         if (
           store.config.accounts.find((x) => x.id === s.account)?.notify &&
@@ -94,7 +106,7 @@ async function run(a: Action): Promise<Result> {
           old.updated &&
           posts.some((p) => p.time > old.updated)
         )
-          new Notification({ title: "Flow", body: "@" + account?.handle + " に新しい通知があります" }).show();
+          new Notification({ title: "Flow", body: `@${account?.handle} に新しい通知があります` }).show();
       }
       if (mock) {
         const more = a.type === "more";
@@ -135,10 +147,12 @@ async function run(a: Action): Promise<Result> {
     }
     case "copyImage":
     case "saveImage": {
-      if (!mediaURL(a.url) && !(mock && a.url.startsWith("data:image/svg+xml,"))) throw Error();
-      const image = nativeImage.createFromBuffer(
-        Buffer.from(await (await net.fetch(a.url, { redirect: "error" })).arrayBuffer()),
-      );
+      if (!mediaURL(a.url) && !(mock && a.url.startsWith("data:image/png;base64,"))) throw Error();
+      const image = a.url.startsWith("data:")
+        ? nativeImage.createFromDataURL(a.url)
+        : nativeImage.createFromBuffer(
+            Buffer.from(await (await net.fetch(a.url, { redirect: "error" })).arrayBuffer()),
+          );
       if (image.isEmpty()) return { error: "画像を変換できません。" };
       if (a.type === "copyImage") clipboard.writeImage(image);
       else {
@@ -176,7 +190,11 @@ app
     for (const item of store.config.accounts) accounts.set(item.id, item);
     setInterval(() => store.prune(), 3600000);
     const path = join(dir, "bounds.json");
-    const bounds = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : { width: 1280, height: 840 };
+    const bounds = existsSync(path)
+      ? z
+          .object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() })
+          .parse(JSON.parse(readFileSync(path, "utf8")))
+      : { width: 1280, height: 840 };
     main = new BrowserWindow({
       ...bounds,
       minWidth: 720,

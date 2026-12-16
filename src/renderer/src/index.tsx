@@ -1,0 +1,457 @@
+import { DndContext, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
+import { arrayMove, horizontalListSortingStrategy, SortableContext, useSortable } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import {
+  ArrowUp,
+  Bookmark,
+  Columns3,
+  GripVertical,
+  Layers,
+  Plus,
+  RefreshCw,
+  Settings2,
+  SlidersHorizontal,
+  UsersRound,
+  Waves,
+} from "lucide-react";
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { type Column, key, link, type Position } from "../../shared";
+import { Card, copy, DetailPanel, Menu, Viewer } from "./Post";
+import { Button, Modal } from "./Settings";
+import {
+  change,
+  columns,
+  detail,
+  get,
+  load,
+  matcher,
+  receive,
+  run,
+  save,
+  set,
+  useApp,
+  workspace,
+} from "./state";
+import "./style.css";
+
+const modal = (modal: string) => set({ modal });
+function Timeline({ col: c }: { col: Column }) {
+  const { config, focus, mock } = useApp();
+  const feed = useApp((s) => s.feeds[key(c)]);
+  const account = config.accounts.find((a) => a.id === c.account);
+  const { attributes, listeners, setNodeRef, transform, transition } = useSortable({ id: c.id });
+  const ref = useRef<HTMLDivElement>(null);
+  const [selected, select] = useState(-1);
+  const [position, restore] = useState<Position>();
+  const pendingPosition = useRef<Position | undefined>(undefined);
+  const timeout = useRef<number | undefined>(undefined);
+  function flush() {
+    if (pendingPosition.current) {
+      run({ type: "position", id: c.id, value: pendingPosition.current });
+      pendingPosition.current = undefined;
+    }
+  }
+  useEffect(() => {
+    window.addEventListener("beforeunload", flush);
+    return () => {
+      window.removeEventListener("beforeunload", flush);
+      clearTimeout(timeout.current);
+      flush();
+    };
+  }, []);
+  const [boundary, mark] = useState("");
+  const ready = useRef(false);
+  const data = useMemo(
+    () => feed?.posts.filter(matcher(config.filter)).filter(matcher(c.filter)) ?? [],
+    [feed, c.filter, config.filter],
+  );
+  const count = position?.read
+    ? Math.max(
+        0,
+        data.findIndex((p) => p.id === position.read),
+      )
+    : 0;
+  const hidden = c.mode === "保留" ? count : 0;
+  const rows = useMemo(() => data.slice(hidden), [data, hidden]);
+  const virtual = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => ref.current,
+    estimateSize: () => 130,
+    overscan: 6,
+    getItemKey: (i) => rows[i].id,
+  });
+  const density = c.density < 0 ? config.density : c.density;
+  const active = c.id === focus;
+  const [width, resize] = useState(0);
+  useEffect(() => {
+    if (!account) return;
+    let alive = true;
+    ready.current = false;
+    run({ type: "position", id: c.id }).then(({ position: p }) => {
+      if (alive) {
+        restore(p ?? { top: "", offset: 0, read: "" });
+        mark(p?.read ?? "");
+      }
+    });
+    load(c);
+    return () => {
+      alive = false;
+    };
+  }, [account?.id, key(c)]);
+  useEffect(() => {
+    if (!position || !rows.length || ready.current) return;
+    ready.current = true;
+    const i = rows.findIndex((p) => p.id === position.top);
+    if (i > 0) virtual.scrollToIndex(i, { align: "start" });
+    if (position.offset) requestAnimationFrame(() => virtual.scrollBy(position.offset));
+    if (!position.read) remember({ ...position, top: rows[0].id, read: rows[0].id });
+  }, [position, rows]);
+  function remember(p: Position) {
+    restore(p);
+    pendingPosition.current = p;
+    clearTimeout(timeout.current);
+    timeout.current = window.setTimeout(flush, 180);
+  }
+  function latest() {
+    if (!data.length) return;
+    mark(position?.read ?? "");
+    remember({ top: data[0].id, read: data[0].id, offset: 0 });
+    requestAnimationFrame(() => virtual.scrollToOffset(0));
+  }
+  function scroll() {
+    const el = ref.current;
+    if (!el || !ready.current || !position) return;
+    const top = virtual.getVirtualItems().find((v) => v.end > el.scrollTop);
+    if (top && rows[top.index])
+      remember({ ...position, top: rows[top.index].id, offset: el.scrollTop - top.start });
+    if (mock && el.scrollHeight - el.scrollTop - el.clientHeight < 350 && data.length < 2000) load(c, "more");
+  }
+  useEffect(() => {
+    if (!active) return;
+    function press(e: KeyboardEvent) {
+      const state = get();
+      if (
+        state.modal ||
+        state.image ||
+        state.menu ||
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLSelectElement
+      )
+        return;
+      const k = e.key.toLowerCase();
+      if (k === "r" && !e.ctrlKey) load(c, "refresh");
+      if (k === "home") {
+        e.preventDefault();
+        latest();
+      }
+      if (k === "j" || k === "k") {
+        const i = Math.min(rows.length - 1, Math.max(0, selected + (k === "j" ? 1 : -1)));
+        select(i);
+        if (i >= 0) virtual.scrollToIndex(i);
+      }
+      const p = rows[selected];
+      if (!p) return;
+      if (k === "enter") {
+        e.preventDefault();
+        detail({ post: p, account: c.account });
+      }
+      if (k === "c" && e.ctrlKey && !window.getSelection()?.toString()) {
+        e.preventDefault();
+        copy(link(p));
+      }
+    }
+    window.addEventListener("keydown", press);
+    return () => window.removeEventListener("keydown", press);
+  });
+  const style = {
+    width: width || c.width,
+    transform: CSS.Transform.toString(transform),
+    transition,
+    "--account": account?.color ?? "#777",
+    "--avatar": `${[32, 40, 48][density]}px`,
+    "--text": `${config.size ? Math.max(10, config.size) : [13, 14, 16][density]}px`,
+    "--pad": `${[10, 14, 18][density]}px`,
+  } as CSSProperties;
+  return (
+    <section
+      ref={setNodeRef}
+      id={c.id}
+      style={style}
+      className={`column ${active ? "active" : ""}`}
+      onPointerDown={() => set({ focus: c.id })}
+    >
+      <header>
+        <button className="grip" {...attributes} {...listeners} aria-label="カラムを移動">
+          <GripVertical />
+        </button>
+        <div className="grow min-w-0">
+          <b className="truncate block">{c.title || (c.kind === "ユーザー" ? `@${c.user}` : c.kind)}</b>
+          <small>{account ? `@${account.handle}` : "アカウント未設定"}</small>
+        </div>
+        {account && (
+          <Button title="更新" click={() => load(c, "refresh")}>
+            <RefreshCw />
+          </Button>
+        )}
+        <Button title="カラム設定" click={() => modal(c.id)}>
+          <SlidersHorizontal />
+        </Button>
+      </header>
+      {account && (
+        <div className="sub">
+          <span className="grow">
+            {feed?.updated ? `${new Date(feed.updated).toLocaleTimeString()} 更新` : "未取得"}
+          </span>
+          <Button
+            title="既読位置へ"
+            click={() => {
+              const i = rows.findIndex((p) => p.id === boundary);
+              if (i >= 0) virtual.scrollToIndex(i, { align: "start" });
+            }}
+          >
+            <Bookmark />
+          </Button>
+          <Button title="最新へ" click={latest}>
+            <ArrowUp />
+          </Button>
+        </div>
+      )}
+      {feed?.error && <p className="warning">{feed.error}</p>}
+      {count > 0 && (
+        <button className="new" onClick={latest}>
+          ↑ 新着 {count} 件
+        </button>
+      )}
+      {!account ? (
+        <button onClick={() => modal(c.id)}>アカウントを選択</button>
+      ) : !rows.length ? (
+        <div className="empty">
+          <p>
+            {data.length || feed?.posts.length
+              ? "フィルターに一致する投稿がありません"
+              : "まだ投稿を読み込んでいません"}
+          </p>
+          <button onClick={() => load(c, "refresh")}>{mock ? "更新" : "Xで読み込む"}</button>
+        </div>
+      ) : null}
+      <div ref={ref} className="scroll" onScroll={scroll}>
+        <div style={{ height: virtual.getTotalSize(), position: "relative" }}>
+          {virtual.getVirtualItems().map((v) => {
+            const p = rows[v.index];
+            return (
+              <div
+                data-index={v.index}
+                ref={virtual.measureElement}
+                key={p.id}
+                style={{ position: "absolute", width: "100%", transform: `translateY(${v.start}px)` }}
+                className={active && selected === v.index ? "selected" : ""}
+                onPointerDown={() => select(v.index)}
+              >
+                {boundary === p.id && v.index > 0 && <div className="marker">ここまで既読</div>}
+                <Card p={p} account={c.account} />
+              </div>
+            );
+          })}
+        </div>
+        {!mock && !!rows.length && (
+          <button className="w-full" onClick={() => load(c, "more")}>
+            Xで続きを表示
+          </button>
+        )}
+      </div>
+      <div
+        className="resize"
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId))
+            resize(
+              Math.round(
+                Math.max(
+                  260,
+                  Math.min(
+                    900,
+                    e.clientX - (e.currentTarget.parentElement?.getBoundingClientRect().left || 0),
+                  ),
+                ),
+              ),
+            );
+        }}
+        onPointerUp={() => {
+          if (width) change(c.id, { width });
+          resize(0);
+        }}
+      />
+    </section>
+  );
+}
+function App() {
+  const { config: c, mock, message, index, image } = useApp();
+  const w = workspace(c);
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  useEffect(() => {
+    function press(e: KeyboardEvent) {
+      const s = get();
+      if (s.modal) return;
+      if (e.key === "Escape") {
+        if (s.image) set({ image: undefined });
+        else if (s.menu) set({ menu: undefined });
+        else detail();
+        return;
+      }
+      if (s.image || e.target instanceof HTMLSelectElement) return;
+      if (e.ctrlKey && e.key === ",") modal("設定");
+      const k = e.key.toLowerCase();
+      if (k === "h" || k === "l") {
+        const cols = workspace().columns;
+        const next =
+          cols[
+            Math.max(
+              0,
+              Math.min(cols.length - 1, cols.findIndex((col) => col.id === s.focus) + (k === "h" ? -1 : 1)),
+            )
+          ];
+        if (next) {
+          set({ focus: next.id });
+          document.getElementById(next.id)?.scrollIntoView({ inline: "nearest" });
+        }
+      }
+    }
+    window.addEventListener("keydown", press);
+    return () => window.removeEventListener("keydown", press);
+  }, []);
+  useEffect(() => {
+    if (!w.columns.some((x) => x.id === get().focus)) set({ focus: w.columns[0]?.id ?? "" });
+    if (!mock) return;
+    const interval = setInterval(() => {
+      const seen = new Set<string>();
+      for (const col of w.columns)
+        if (col.mode !== "手動" && !seen.has(key(col)) && c.accounts.some((a) => a.id === col.account)) {
+          seen.add(key(col));
+          load(col, "refresh");
+        }
+    }, 60000);
+    return () => clearInterval(interval);
+  }, [w, c.accounts, mock]);
+  const style = {
+    "--blue": c.accent,
+    "--radius": `${c.radius}px`,
+    fontFamily: `${c.font},sans-serif`,
+  } as CSSProperties;
+  return (
+    <main style={style} data-theme={c.theme}>
+      <nav>
+        <Waves className="logo" />
+        <button className="plus" aria-label="追加メニュー" onClick={() => modal("カラムを追加")}>
+          <Plus />
+        </button>
+        <Button title="アカウント" click={() => modal("アカウント")}>
+          <UsersRound />
+        </Button>
+        <div className="grow overflow-y-auto">
+          {c.accounts.map((a) => (
+            <button
+              key={a.id}
+              title={`@${a.handle}`}
+              className="badge"
+              style={{ borderColor: a.color }}
+              onClick={() => detail({ account: a.id, user: a.handle })}
+            >
+              {a.handle.slice(0, 2)}
+            </button>
+          ))}
+        </div>
+        <Button title="設定" click={() => modal("設定")}>
+          <Settings2 />
+        </Button>
+      </nav>
+      <div className="flex flex-col min-w-0 grow">
+        <div className="top">
+          <strong>Flow</strong>
+          <span className="sep" />
+          <Layers />
+          <select
+            aria-label="ワークスペース選択"
+            value={w.id}
+            onChange={(e) => {
+              detail();
+              save({ active: e.target.value });
+            }}
+          >
+            {c.spaces.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+              </option>
+            ))}
+          </select>
+          <Button title="ワークスペース" click={() => modal("ワークスペース")}>
+            <Settings2 />
+          </Button>
+          <span className="grow" />
+          {mock && <span className="demo">デモ環境</span>}
+          <span className="muted">{w.columns.length} カラム</span>
+        </div>
+        <div className="flex grow min-h-0">
+          {!w.columns.length ? (
+            <div className="empty grow">
+              <Columns3 />
+              <h1>カラムがありません</h1>
+              <p>アカウントと表示したい内容を選んでください。</p>
+              <button
+                className="primary"
+                onClick={() => modal(c.accounts.length ? "カラムを追加" : "アカウント")}
+              >
+                <Plus />
+                {c.accounts.length ? "カラムを追加" : "アカウントを追加"}
+              </button>
+            </div>
+          ) : (
+            <div className="deck">
+              <DndContext
+                sensors={sensors}
+                onDragEnd={({ active, over }) => {
+                  if (over && active.id !== over.id)
+                    columns(
+                      arrayMove(
+                        w.columns,
+                        w.columns.findIndex((v) => v.id === active.id),
+                        w.columns.findIndex((v) => v.id === over.id),
+                      ),
+                    );
+                }}
+              >
+                <SortableContext items={w.columns} strategy={horizontalListSortingStrategy}>
+                  {w.columns.map((col) => (
+                    <Timeline key={col.id + key(col)} col={col} />
+                  ))}
+                </SortableContext>
+              </DndContext>
+              <button className="end" aria-label="カラムを追加" onClick={() => modal("カラムを追加")}>
+                <Plus />
+              </button>
+            </div>
+          )}
+          {index >= 0 && <DetailPanel key={index} />}
+        </div>
+      </div>
+      <Modal />
+      <Menu />
+      {image && <Viewer />}
+      {message && <div className="toast">{message}</div>}
+    </main>
+  );
+}
+async function start() {
+  const { mock, config } = await run({ type: "init" });
+  if (!config || mock === undefined) throw Error();
+  set({ mock, config });
+  window.flow.listen(receive);
+  createRoot(document.getElementById("root") as HTMLElement).render(<App />);
+}
+start().catch(() => {
+  document.body.textContent = "Flowを起動できません。設定を確認してください。";
+});

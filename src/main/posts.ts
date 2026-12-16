@@ -60,12 +60,38 @@ function post(raw: unknown, depth = 0): Post | undefined {
     media,
     time: Date.parse(str(l.created_at)) || 0,
     reply: str(l.in_reply_to_screen_name),
+    parent: str(l.in_reply_to_status_id_str),
     quote: post(obj(t.quoted_status_result).result, depth + 1),
     stats: [l.reply_count, l.retweet_count, l.favorite_count, obj(t.views).count].map((n) =>
       String(n ?? "–"),
     ),
     link: str(obj(arr(obj(l.entities).urls)[0]).expanded_url),
   };
+}
+function legacyNotifications(payload: unknown) {
+  const objects = obj(obj(payload).globalObjects),
+    users = obj(objects.users),
+    tweets = obj(objects.tweets);
+  const entries = Object.values(obj(objects.notifications));
+  const result: Post[] = [];
+  for (const value of entries) {
+    const item = obj(value),
+      message = str(obj(item.message).text);
+    const template = obj(obj(item.template).aggregateUserActionsV1);
+    const target = str(obj(obj(arr(template.targetObjects)[0]).tweet).id);
+    const tweet = obj(tweets[target]);
+    const author = obj(users[str(tweet.user_id_str)]);
+    const p = post({ legacy: tweet, core: { user_results: { result: { legacy: author } } } });
+    if (p && message) result.push({ ...p, notice: message, time: Number(item.timestampMs) || p.time });
+  }
+  if (!entries.length)
+    for (const value of Object.values(tweets)) {
+      const tweet = obj(value),
+        author = obj(users[str(tweet.user_id_str)]);
+      const p = post({ legacy: tweet, core: { user_results: { result: { legacy: author } } } });
+      if (p) result.push(p);
+    }
+  return result;
 }
 export function parse(payload: unknown) {
   const found = new Map<string, Post>();
@@ -85,6 +111,7 @@ export function parse(payload: unknown) {
     for (const item of Object.values(o)) visit(item, depth + 1, promoted);
   }
   visit(payload, 0);
+  for (const p of legacyNotifications(payload)) found.set(p.id, p);
   return [...found.values()];
 }
 export function merge(current: Post[], next: Post[]) {

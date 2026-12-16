@@ -1,0 +1,492 @@
+import * as Dialog from "@radix-ui/react-dialog";
+import { ArrowDown, ArrowUp, Plus, Trash2, UserRound, X } from "lucide-react";
+import { type ReactNode, useState } from "react";
+import { type Account, blank, type Column, type Config, handle, kinds } from "../../shared";
+import { change, columns, get, matcher, run, save, set, toast, useApp, workspace } from "./state";
+export function Button({
+  title,
+  children,
+  click,
+}: {
+  title: string;
+  children: ReactNode;
+  click: () => void;
+}) {
+  return (
+    <button className="icon" aria-label={title} title={title} onClick={click}>
+      {children}
+    </button>
+  );
+}
+function Filters({ value, update }: { value: Config["filter"]; update: (v: Config["filter"]) => void }) {
+  const [regex, setRegex] = useState(value.regex);
+  const [invalid, error] = useState(false);
+  return (
+    <fieldset>
+      <legend>フィルター</legend>
+      <label>
+        キーワード
+        <input
+          maxLength={4000}
+          placeholder="カンマ区切り"
+          value={value.keywords}
+          onChange={(e) => update({ ...value, keywords: e.target.value })}
+        />
+      </label>
+      <label>
+        ユーザー
+        <input
+          maxLength={4000}
+          placeholder="@ID, @ID"
+          value={value.users}
+          onChange={(e) => update({ ...value, users: e.target.value })}
+        />
+      </label>
+      <label>
+        正規表現
+        <input
+          maxLength={200}
+          value={regex}
+          onChange={(e) => {
+            const v = { ...value, regex: e.target.value };
+            setRegex(v.regex);
+            try {
+              matcher(v);
+              update(v);
+              error(false);
+            } catch {
+              error(true);
+            }
+          }}
+        />
+      </label>
+      {invalid && <p>正規表現を確認してください。前の設定を使用中です。</p>}
+      {(["rt", "reply", "media", "ads"] as const).map((k, i) => (
+        <label key={k}>
+          {["リポストを非表示", "返信を非表示", "メディアのみ", "広告を非表示"][i]}
+          <input
+            type="checkbox"
+            checked={value[k]}
+            onChange={(e) => update({ ...value, [k]: e.target.checked })}
+          />
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+function Density({
+  value,
+  update,
+  inherit,
+}: {
+  value: number;
+  update: (n: number) => void;
+  inherit?: boolean;
+}) {
+  return (
+    <label>
+      表示密度
+      <select value={value} onChange={(e) => update(Number(e.target.value))}>
+        {inherit && <option value={-1}>全体設定</option>}
+        <option value={0}>コンパクト</option>
+        <option value={1}>標準</option>
+        <option value={2}>ゆったり</option>
+      </select>
+    </label>
+  );
+}
+export function close() {
+  set({ modal: "" });
+}
+const uid = () => crypto.randomUUID();
+function append(c: Column) {
+  columns([...workspace().columns, c]);
+  set({ focus: c.id });
+  close();
+  requestAnimationFrame(() => document.getElementById(c.id)?.scrollIntoView({ inline: "end" }));
+}
+function Editor({ col }: { col?: Column }) {
+  const config = useApp((s) => s.config);
+  const [account, select] = useState(
+    config.accounts.find((a) => a.id === col?.account)?.id || (!col ? config.accounts[0]?.id : "") || "",
+  );
+  const [kind, pick] = useState<Column["kind"]>(col?.kind ?? kinds[0]);
+  const [user, input] = useState(col?.user ?? "");
+  const info = config.accounts.find((a) => a.id === account);
+  const target = kind === "ユーザー" ? user : kind === "自分の投稿" ? (info?.handle ?? "") : "";
+  const [filter, update] = useState(col?.filter ?? blank);
+  if (!config.accounts.length)
+    return (
+      <>
+        <p>まずアカウントを追加してください。</p>
+        <button className="primary" onClick={() => set({ modal: "アカウント" })}>
+          アカウント管理
+        </button>
+      </>
+    );
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!info || (kind === "ユーザー" && !handle.safeParse(target).success)) {
+          toast("アカウントとユーザーIDを確認してください。");
+          return;
+        }
+        const data = new FormData(e.currentTarget);
+        const next: Column = {
+          id: col?.id ?? uid(),
+          account,
+          kind,
+          user: target,
+          title: String(data.get("title") || "").trim(),
+          width: Number(data.get("width")),
+          density: Number(data.get("density")),
+          mode: data.get("mode") as Column["mode"],
+          filter,
+        };
+        if (col) {
+          change(col.id, next);
+          close();
+        } else append(next);
+      }}
+    >
+      <label>
+        アカウント
+        <select value={account} onChange={(e) => select(e.target.value)}>
+          <option value="" disabled>
+            未設定
+          </option>
+          {config.accounts.map((a) => (
+            <option value={a.id} key={a.id}>
+              @{a.handle}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="grid grid-cols-2 gap-2 my-3">
+        {kinds.map((k) => (
+          <button key={k} type="button" className={kind === k ? "chosen" : ""} onClick={() => pick(k)}>
+            {k}
+          </button>
+        ))}
+      </div>
+      {kind === "ユーザー" && (
+        <label>
+          ユーザーID
+          <input
+            value={user}
+            placeholder="@username"
+            onChange={(e) => input(e.target.value.replace(/^@/, ""))}
+          />
+        </label>
+      )}
+      <label>
+        カラム名
+        <input name="title" maxLength={80} defaultValue={col?.title} placeholder={kind} />
+      </label>
+      <label>
+        幅（px）
+        <input
+          name="width"
+          type="number"
+          min={260}
+          max={900}
+          required
+          defaultValue={col?.width ?? config.width}
+        />
+      </label>
+      <label>
+        表示密度
+        <select name="density" defaultValue={col?.density ?? -1}>
+          <option value={-1}>全体設定</option>
+          <option value={0}>コンパクト</option>
+          <option value={1}>標準</option>
+          <option value={2}>ゆったり</option>
+        </select>
+      </label>
+      <label>
+        更新方式
+        <select name="mode" defaultValue={col?.mode}>
+          <option>保留</option>
+          <option>自動</option>
+          <option>手動</option>
+        </select>
+      </label>
+      <details>
+        <summary>個別フィルター</summary>
+        <Filters value={filter} update={update} />
+      </details>
+      <footer>
+        {col && (
+          <>
+            <button
+              type="button"
+              className="danger"
+              onClick={() => {
+                columns(workspace().columns.filter((c) => c.id !== col.id));
+                close();
+              }}
+            >
+              削除
+            </button>
+            <button type="button" onClick={() => append({ ...col, id: uid() })}>
+              複製
+            </button>
+          </>
+        )}
+        <button type="submit" className="primary">
+          {col ? "保存" : "追加"}
+        </button>
+      </footer>
+    </form>
+  );
+}
+function Accounts() {
+  const {
+    config: { accounts },
+    mock,
+  } = useApp();
+  const [busy, wait] = useState(false);
+  async function login(id?: string) {
+    wait(true);
+    try {
+      const { account } = await run({ type: "login", id });
+      if (account && !id) save({ accounts: [...get().config.accounts, account] });
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <>
+      <p>
+        {mock
+          ? "デモ用のアカウントを追加できます。"
+          : "Xの専用画面でログインしてください。パスワードはFlowで保存しません。"}
+      </p>
+      {accounts.map((a, i) => {
+        const patch = (v: Partial<Account>) =>
+          save({ accounts: accounts.map((x) => (a.id === x.id ? { ...x, ...v } : x)) });
+        const move = (delta: number) => {
+          const next = [...accounts];
+          if (!next[i + delta]) return;
+          next.splice(i, 1);
+          next.splice(i + delta, 0, a);
+          save({ accounts: next });
+        };
+        return (
+          <fieldset key={a.id}>
+            <div className="flex items-center gap-2">
+              <input
+                aria-label="識別カラー"
+                type="color"
+                value={a.color}
+                onChange={(e) => patch({ color: e.target.value })}
+              />
+              <b className="grow">@{a.handle}</b>
+              <Button title="上へ" click={() => move(-1)}>
+                <ArrowUp />
+              </Button>
+              <Button title="下へ" click={() => move(1)}>
+                <ArrowDown />
+              </Button>
+              <Button
+                title="アカウント削除"
+                click={async () => {
+                  if (!confirm("セッションとキャッシュを削除しますか？")) return;
+                  if (!(await run({ type: "remove", id: a.id })).error) {
+                    save({ accounts: accounts.filter((x) => x.id !== a.id) });
+                    set({
+                      feeds: Object.fromEntries(
+                        Object.entries(get().feeds).filter(([k]) => !k.startsWith(`${a.id}:`)),
+                      ),
+                      history: [],
+                      index: -1,
+                    });
+                  }
+                }}
+              >
+                <Trash2 />
+              </Button>
+            </div>
+            <label>
+              Windows 通知
+              <input
+                type="checkbox"
+                checked={a.notify}
+                onChange={(e) => patch({ notify: e.target.checked })}
+              />
+            </label>
+            <button disabled={busy} onClick={() => login(a.id)}>
+              再ログイン
+            </button>
+          </fieldset>
+        );
+      })}
+      <button className="primary" disabled={busy} onClick={() => login()}>
+        <UserRound /> {busy ? "ログイン中…" : "アカウントを追加"}
+      </button>
+    </>
+  );
+}
+function Settings() {
+  const c = useApp((s) => s.config);
+  return (
+    <>
+      <fieldset>
+        <legend>外観</legend>
+        <label>
+          テーマ
+          <select value={c.theme} onChange={(e) => save({ theme: e.target.value as Config["theme"] })}>
+            {["ダーク", "ライト", "ブラック", "システム"].map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+          </select>
+        </label>
+        <Density value={c.density} update={(density) => save({ density })} />
+        <label>
+          フォント
+          <input value={c.font} maxLength={100} onChange={(e) => save({ font: e.target.value })} />
+        </label>
+        <label>
+          アクセント
+          <input type="color" value={c.accent} onChange={(e) => save({ accent: e.target.value })} />
+        </label>
+        {(["size", "width", "radius"] as const).map((k, i) => (
+          <label key={k}>
+            {["文字サイズ", "初期幅", "角丸"][i]} {c[k] || (k === "size" ? "自動" : 0)}
+            <input
+              type="range"
+              min={k === "width" ? 260 : 0}
+              max={[28, 900, 24][i]}
+              value={c[k]}
+              onChange={(e) => save({ [k]: Number(e.target.value) })}
+            />
+          </label>
+        ))}
+      </fieldset>
+      {(["video", "gif", "tray", "startup"] as const).map((k, i) => (
+        <label key={k}>
+          {["動画の自動再生", "GIFの自動再生", "閉じるとトレイに格納", "自動起動（配布版）"][i]}
+          <input type="checkbox" checked={c[k]} onChange={(e) => save({ [k]: e.target.checked })} />
+        </label>
+      ))}
+      <Filters value={c.filter} update={(filter) => save({ filter })} />
+      <footer>
+        <button onClick={() => run({ type: "export" })}>書き出し</button>
+        <button
+          onClick={async () => {
+            const r = await run({ type: "import" });
+            if (r.config && confirm("現在の設定を置き換えますか？")) {
+              try {
+                matcher(r.config.filter);
+                for (const w of r.config.spaces) for (const col of w.columns) matcher(col.filter);
+              } catch {
+                toast("正規表現が不正です。");
+                return;
+              }
+              save(r.config);
+              close();
+            }
+          }}
+        >
+          読み込み
+        </button>
+        <button
+          onClick={async () => {
+            if (confirm("キャッシュと閲覧位置を削除しますか？")) {
+              await run({ type: "clear" });
+              location.reload();
+            }
+          }}
+        >
+          キャッシュ削除
+        </button>
+      </footer>
+      <button onClick={() => run({ type: "quit" })}>Flow を終了</button>
+    </>
+  );
+}
+function Spaces() {
+  const c = useApp((s) => s.config),
+    w = workspace(c);
+  return (
+    <>
+      <label>
+        名前
+        <input
+          maxLength={60}
+          value={w.name}
+          onChange={(e) =>
+            save({ spaces: c.spaces.map((x) => (x.id === w.id ? { ...x, name: e.target.value } : x)) })
+          }
+        />
+      </label>
+      <footer>
+        {c.spaces.length > 1 && (
+          <button
+            className="danger"
+            onClick={() => {
+              if (confirm("このワークスペースとカラムを削除しますか？")) {
+                const spaces = c.spaces.filter((x) => x.id !== w.id);
+                save({ spaces, active: spaces[0].id });
+                close();
+              }
+            }}
+          >
+            削除
+          </button>
+        )}
+        <button
+          className="primary"
+          onClick={() => {
+            const active = uid();
+            save({
+              active,
+              spaces: [
+                ...c.spaces,
+                { id: active, name: `ワークスペース ${c.spaces.length + 1}`, columns: [] },
+              ],
+            });
+            close();
+          }}
+        >
+          <Plus />
+          新規作成
+        </button>
+      </footer>
+    </>
+  );
+}
+export function Modal() {
+  const { modal, config } = useApp();
+  const col = workspace(config).columns.find((c) => c.id === modal);
+  return (
+    <Dialog.Root
+      open={!!modal}
+      onOpenChange={(v) => {
+        if (!v) close();
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Overlay className="shade" />
+        <Dialog.Content className="modal" aria-describedby={undefined}>
+          <header>
+            <Dialog.Title>{col ? "カラム設定" : modal}</Dialog.Title>
+            <Button title="閉じる" click={close}>
+              <X />
+            </Button>
+          </header>
+          {modal === "アカウント" ? (
+            <Accounts />
+          ) : modal === "設定" ? (
+            <Settings />
+          ) : modal === "ワークスペース" ? (
+            <Spaces />
+          ) : (
+            <Editor col={col} />
+          )}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
