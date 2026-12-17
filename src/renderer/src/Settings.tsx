@@ -126,6 +126,8 @@ function Editor({ col }: { col?: Column }) {
   );
   const [kind, pick] = useState<Column["kind"]>(col?.kind ?? kinds[0]);
   const [user, input] = useState(col?.user ?? "");
+  const [mode, setMode] = useState<Column["mode"]>(col?.mode ?? "保留");
+  const [refreshInterval, setRefreshInterval] = useState<Column["refreshInterval"]>(col?.refreshInterval ?? -1);
   const info = config.accounts.find((a) => a.id === account);
   const target = kind === "ユーザー" ? user : kind === "自分の投稿" ? (info?.handle ?? "") : "";
   const [filter, update] = useState(col?.filter ?? blank);
@@ -155,7 +157,8 @@ function Editor({ col }: { col?: Column }) {
           title: String(data.get("title") || "").trim(),
           width: Number(data.get("width")),
           density: Number(data.get("density")),
-          mode: data.get("mode") as Column["mode"],
+          mode,
+          refreshInterval,
           filter,
         };
         if (col) {
@@ -220,12 +223,28 @@ function Editor({ col }: { col?: Column }) {
       </label>
       <label>
         更新方式
-        <select name="mode" defaultValue={col?.mode ?? "保留"}>
+        <select value={mode} onChange={(e) => setMode(e.target.value as Column["mode"])}>
           <option value="保留">保留（起動時取得・新着はボタン保留）</option>
           <option value="自動">自動（起動時取得・新着を即表示）</option>
           <option value="手動">手動（更新ボタン押下時のみ取得）</option>
         </select>
       </label>
+      <label>
+        自動更新間隔
+        <select
+          value={refreshInterval}
+          disabled={mode === "手動"}
+          onChange={(e) => setRefreshInterval(Number(e.target.value) as Column["refreshInterval"])}
+        >
+          <option value={-1}>
+            全体設定（現在: {config.refreshInterval === 0 ? "無効" : `${config.refreshInterval}秒`}）
+          </option>
+          <option value={0}>自動更新無効</option>
+          <option value={30}>30秒</option>
+          <option value={60}>60秒</option>
+        </select>
+      </label>
+      {mode === "手動" && <small>手動モードのカラムは自動定期更新の対象外です。</small>}
       <details>
         <summary>個別フィルター</summary>
         <Filters value={filter} update={update} />
@@ -264,7 +283,8 @@ function Accounts() {
   async function login(id?: string) {
     wait(true);
     try {
-      const { account } = await run({ type: "login", id });
+      const { account, error } = await run({ type: "login", id });
+      if (!error && id) clearAutoFetch(id);
       if (account && !id) {
         const config = get().config;
         set({ config: { ...config, accounts: [...config.accounts, account] } });
@@ -382,6 +402,20 @@ function Settings() {
             />
           </label>
         ))}
+      </fieldset>
+      <fieldset>
+        <legend>更新</legend>
+        <label>
+          自動更新間隔
+          <select
+            value={c.refreshInterval}
+            onChange={(e) => save({ refreshInterval: Number(e.target.value) as Config["refreshInterval"] })}
+          >
+            <option value={0}>自動更新無効</option>
+            <option value={30}>30秒</option>
+            <option value={60}>60秒</option>
+          </select>
+        </label>
       </fieldset>
       {(["video", "gif", "tray", "startup"] as const).map((k, i) => (
         <label key={k}>

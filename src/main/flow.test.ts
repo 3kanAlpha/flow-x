@@ -476,6 +476,28 @@ describe("設定とキャッシュ", () => {
   it("不正な設定ファイルを拒否する", () => {
     expect(schema.safeParse({ ...defaults(), spaces: [] }).success).toBe(false);
     expect(schema.safeParse({ ...defaults(), accent: "url(x)" }).success).toBe(false);
+    expect(schema.safeParse({ ...defaults(), refreshInterval: 15 }).success).toBe(false);
+  });
+  it("旧設定ファイルに自動更新間隔がなくても既定値で復元できる", () => {
+    const base = defaults();
+    const { refreshInterval: _ignored, ...legacyGlobal } = base;
+    const legacyCol = {
+      id: crypto.randomUUID(),
+      account: crypto.randomUUID(),
+      kind: "フォロー中" as const,
+      user: "",
+      title: "",
+      width: 350,
+      density: -1,
+      mode: "保留" as const,
+      filter: blank,
+    };
+    const parsed = schema.parse({
+      ...legacyGlobal,
+      spaces: [{ id: base.active, name: "メイン", columns: [legacyCol] }],
+    });
+    expect(parsed.refreshInterval).toBe(0);
+    expect(parsed.spaces[0].columns[0].refreshInterval).toBe(-1);
   });
   it("同じアカウントと取得元を共有する", () => {
     expect(key(s)).toEqual(key({ ...s }));

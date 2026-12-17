@@ -180,7 +180,9 @@ async function run(a: Action): Promise<Result> {
       const res = await fetchFeed(s, account.handle, a.type, {
         existingIds: new Set(feed.posts.map((p) => p.id)),
         manual: a.manual,
+        auto: a.auto,
       });
+      if (res.skipped) return { feed: store.get(k), skipped: true };
       receive(res.posts, res.error, res.profile, {
         errorCode: res.errorCode,
         retryAt: res.retryAt,

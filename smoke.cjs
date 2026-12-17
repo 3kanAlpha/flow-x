@@ -103,9 +103,27 @@ async function main() {
     await p.locator(".column article").first().waitFor();
     assert.equal(await p.locator(".column").count(), 1);
     await p.locator(".column").first().getByText("フォロー中", { exact: true }).waitFor();
+    // 初期状態は自動更新無効のためバッジは非表示
+    assert.equal(await p.locator(".column .autoBadge").count(), 0);
     await click("設定");
     await p.getByText("フィルター", { exact: true }).waitFor();
+    await p.getByLabel("自動更新間隔").selectOption("30");
     await click("閉じる");
+    await p.locator(".column .autoBadge").getByText("30秒", { exact: true }).waitFor();
+    // カラム個別設定で60秒上書き・手動モード時の無効化を確認
+    await click("カラム設定");
+    await p.getByLabel("更新方式").selectOption("手動");
+    assert.equal(await p.getByLabel("自動更新間隔").isDisabled(), true);
+    await p.getByLabel("更新方式").selectOption("保留");
+    assert.equal(await p.getByLabel("自動更新間隔").isDisabled(), false);
+    await p.getByLabel("自動更新間隔").selectOption("60");
+    await click("保存");
+    await p.locator(".column .autoBadge").getByText("60秒", { exact: true }).waitFor();
+  });
+  await launch(true, async (p) => {
+    await p.locator(".column article").first().waitFor();
+    // 再起動後もカラム個別の60秒設定が復元される
+    await p.locator(".column .autoBadge").getByText("60秒", { exact: true }).waitFor();
   });
   console.log("Flow smoke OK");
 }

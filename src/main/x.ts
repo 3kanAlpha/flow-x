@@ -791,6 +791,7 @@ export type FetchResult = {
   errorCode?: FeedErrorCode;
   retryAt?: number;
   moreStopped?: boolean;
+  skipped?: boolean;
 };
 
 async function loadPage(entry: PoolEntry, expected: string): Promise<FetchResult> {
@@ -1102,8 +1103,9 @@ export async function fetchFeed(
   s: Source,
   expected: string,
   mode: "refresh" | "more",
-  opts: { existingIds?: Set<string>; manual?: boolean } = {},
+  opts: { existingIds?: Set<string>; manual?: boolean; auto?: boolean } = {},
 ): Promise<FetchResult> {
+  if (opts.auto && windows.has(s.account)) return { posts: [], skipped: true };
   const blockedUntil = cooldowns.get(s.account);
   if (blockedUntil && blockedUntil > Date.now()) {
     return { posts: [], error: rateLimitMessage(blockedUntil), errorCode: "rate_limit", retryAt: blockedUntil };
@@ -1116,6 +1118,7 @@ export async function fetchFeed(
       return { posts: [], error: rateLimitMessage(again), errorCode: "rate_limit", retryAt: again };
     }
     if (windows.has(s.account)) {
+      if (opts.auto) return { posts: [], skipped: true };
       return {
         posts: [],
         error: "このアカウントのX画面が開いています。閉じてから再試行してください。",

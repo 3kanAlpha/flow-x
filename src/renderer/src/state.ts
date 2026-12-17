@@ -10,6 +10,11 @@ import {
   type Post,
   type Source,
 } from "../../shared";
+import {
+  AutoRefreshScheduler,
+  type AutoRefreshStatus,
+  emptyAutoRefreshStatus,
+} from "./autoRefresh";
 export type Detail = { account: string; post?: Post; user?: string };
 type State = {
   config: Config;
@@ -17,6 +22,7 @@ type State = {
   feeds: Record<string, Feed>;
   loading: Record<string, "refresh" | "more">;
   moreStopped: Record<string, boolean>;
+  autoRefresh: AutoRefreshStatus;
   message: string;
   modal: string;
   focus: string;
@@ -31,6 +37,7 @@ export const useApp = create<State>(() => ({
   feeds: {},
   loading: {},
   moreStopped: {},
+  autoRefresh: emptyAutoRefreshStatus(),
   message: "",
   modal: "",
   focus: "",
@@ -45,9 +52,9 @@ export function toast(message: string) {
   clearTimeout(timer);
   timer = window.setTimeout(() => set({ message: "" }), 5500);
 }
-export async function run(a: Action) {
+export async function run(a: Action, opts: { silent?: boolean } = {}) {
   const result = await window.flow.run(a);
-  if (result.error) toast(result.error);
+  if (result.error && !opts.silent) toast(result.error);
   return result;
 }
 export function save(patch: Partial<Config>) {
@@ -75,46 +82,83 @@ export function detail(d?: Detail) {
 }
 export function receive(k: string, feed: Feed) {
   set((s) => ({ feeds: { ...s.feeds, [k]: feed } }));
+  const accountId = k.split(":")[0];
+  if (accountId) autoScheduler.recordFeedPush(k, accountId, feed);
 }
 
 const pending = new Set<string>();
 const autoFetchedAt = new Map<string, number>();
 const AUTO_FETCH_COOLDOWN_MS = 5 * 60 * 1000;
 
+const autoScheduler = new AutoRefreshScheduler({
+  getConfig: () => get().config,
+  getFeed: (k) => get().feeds[k],
+  isPending: (k) => pending.has(k),
+  onRefresh: (source) => {
+    void load(source, "refresh", { auto: true });
+  },
+  onStatusChange: (autoRefresh) => set({ autoRefresh }),
+});
+
+useApp.subscribe((state, prev) => {
+  if (state.config !== prev.config) autoScheduler.sync();
+});
+
+export function setWindowVisible(visible: boolean) {
+  autoScheduler.setWindowVisible(visible);
+}
+
+export function setColumnVisible(columnId: string, visible: boolean) {
+  autoScheduler.setColumnVisible(columnId, visible);
+}
+
 export function clearAutoFetch(accountId?: string) {
   if (!accountId) {
     autoFetchedAt.clear();
-    return;
+  } else {
+    for (const k of [...autoFetchedAt.keys()]) {
+      if (k.startsWith(`${accountId}:`)) autoFetchedAt.delete(k);
+    }
   }
-  for (const k of [...autoFetchedAt.keys()]) {
-    if (k.startsWith(`${accountId}:`)) autoFetchedAt.delete(k);
-  }
+  autoScheduler.clearAccount(accountId);
 }
 
 export async function load(
   s: Source,
   type: "read" | "refresh" | "more" = "read",
-  opts: { manual?: boolean } = {},
+  opts: { manual?: boolean; auto?: boolean } = {},
 ) {
   const k = key(s);
   if (pending.has(k)) return;
   pending.add(k);
+  if (type === "refresh") autoScheduler.recordRefreshStart(k);
   if (type === "refresh" || type === "more") {
     set((st) => ({
       loading: { ...st.loading, [k]: type },
       moreStopped: type === "refresh" ? { ...st.moreStopped, [k]: false } : st.moreStopped,
     }));
   }
+  let refreshFeed: Feed | undefined;
+  let refreshSkipped = false;
+  let refreshFailed = false;
   try {
     if (type === "refresh") autoFetchedAt.set(k, Date.now());
-    const result = await run({ type, source: s, manual: opts.manual });
-    if (result.feed && get().config.accounts.some((a) => a.id === s.account)) receive(k, result.feed);
+    const result = await run({ type, source: s, manual: opts.manual, auto: opts.auto }, { silent: !!opts.auto });
+    refreshSkipped = !!result.skipped;
+    refreshFailed = !!result.error;
+    refreshFeed = result.feed;
+    if (!result.skipped && result.feed && get().config.accounts.some((a) => a.id === s.account)) {
+      receive(k, result.feed);
+    }
     if (type === "more") {
       set((st) => ({
         moreStopped: { ...st.moreStopped, [k]: !!result.moreStopped },
       }));
     }
     return result.feed;
+  } catch (err) {
+    refreshFailed = true;
+    throw err;
   } finally {
     pending.delete(k);
     if (type === "refresh" || type === "more") {
@@ -123,6 +167,9 @@ export async function load(
         delete next[k];
         return { loading: next };
       });
+    }
+    if (type === "refresh") {
+      autoScheduler.recordRefreshResult(s, refreshFeed, { skipped: refreshSkipped, failed: refreshFailed });
     }
   }
 }

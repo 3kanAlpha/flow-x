@@ -15,9 +15,9 @@ import {
   UsersRound,
   Waves,
 } from "lucide-react";
-import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { type Column, key, link, type Position } from "../../shared";
+import { type Column, effectiveRefreshInterval, key, link, type Position } from "../../shared";
 import { Card, copy, DetailPanel, Menu, Viewer } from "./Post";
 import { Button, Modal } from "./Settings";
 import {
@@ -35,20 +35,31 @@ import {
   run,
   save,
   set,
+  setColumnVisible,
+  setWindowVisible,
   useApp,
   workspace,
 } from "./state";
 import "./style.css";
 
 const modal = (modal: string) => set({ modal });
-function Timeline({ col: c }: { col: Column }) {
+function Timeline({ col: c, deckRef }: { col: Column; deckRef: RefObject<HTMLDivElement | null> }) {
   const { config, focus, mock } = useApp();
   const feedKey = key(c);
   const feed = useApp((s) => s.feeds[feedKey]);
   const busy = useApp((s) => s.loading[feedKey]);
   const stopped = useApp((s) => !!s.moreStopped[feedKey]);
+  const autoRefresh = useApp((s) => s.autoRefresh);
   const account = config.accounts.find((a) => a.id === c.account);
   const { attributes, listeners, setNodeRef, transform, transition } = useSortable({ id: c.id });
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const bindSectionRef = useCallback(
+    (node: HTMLElement | null) => {
+      sectionRef.current = node;
+      setNodeRef(node);
+    },
+    [setNodeRef],
+  );
   const ref = useRef<HTMLDivElement>(null);
   const [selected, select] = useState(-1);
   const [position, restore] = useState<Position>();
@@ -92,6 +103,59 @@ function Timeline({ col: c }: { col: Column }) {
   const density = c.density < 0 ? config.density : c.density;
   const active = c.id === focus;
   const [width, resize] = useState(0);
+  useEffect(() => {
+    const el = sectionRef.current;
+    const root = deckRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setColumnVisible(c.id, true);
+      return () => setColumnVisible(c.id, false);
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1];
+        if (entry) setColumnVisible(c.id, entry.isIntersecting);
+      },
+      { root, threshold: 0.05 },
+    );
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      setColumnVisible(c.id, false);
+    };
+  }, [c.id, deckRef]);
+  const effectiveInterval = effectiveRefreshInterval(c, config.refreshInterval);
+  const pausedReason = autoRefresh.pausedAccounts[c.account];
+  const rateLimitedUntil = autoRefresh.rateLimitedAccounts[c.account] ?? 0;
+  const failureCount = autoRefresh.failureCounts[feedKey] ?? 0;
+  const autoBadge =
+    effectiveInterval > 0
+      ? pausedReason
+        ? {
+            label: "自動停止中",
+            tone: "warn",
+            title:
+              pausedReason === "auth"
+                ? "ログイン状態の確認が必要なため自動更新を停止しています（再ログインまたは手動更新で再開）"
+                : "X側での確認が必要なため自動更新を停止しています（確認後に手動更新で再開）",
+          }
+        : rateLimitedUntil > Date.now()
+          ? {
+              label: "制限中",
+              tone: "warn",
+              title: `${new Date(rateLimitedUntil).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })} 以降に自動更新を再開します`,
+            }
+          : failureCount > 0
+            ? {
+                label: "再試行待機",
+                tone: "muted",
+                title: `通信エラーのため間隔を延ばして自動再試行します（通常 ${effectiveInterval}秒）`,
+              }
+            : {
+                label: `${effectiveInterval}秒`,
+                tone: "active",
+                title: `${effectiveInterval}秒ごとに自動更新`,
+              }
+      : null;
   useEffect(() => {
     if (!account) return;
     let alive = true;
@@ -196,7 +260,7 @@ function Timeline({ col: c }: { col: Column }) {
   } as CSSProperties;
   return (
     <section
-      ref={setNodeRef}
+      ref={bindSectionRef}
       id={c.id}
       style={style}
       className={`column ${active ? "active" : ""}`}
@@ -221,13 +285,18 @@ function Timeline({ col: c }: { col: Column }) {
       </header>
       {account && (
         <div className="sub">
-          <span className="grow">
+          <span className="grow truncate">
             {busy === "refresh"
               ? "更新中…"
               : feed?.updated
                 ? `${new Date(feed.updated).toLocaleTimeString()} 更新`
                 : "未取得"}
           </span>
+          {autoBadge && (
+            <span className={`autoBadge ${autoBadge.tone}`} title={autoBadge.title}>
+              {autoBadge.label}
+            </span>
+          )}
           <Button
             title="既読位置へ"
             click={() => {
@@ -346,7 +415,14 @@ function Timeline({ col: c }: { col: Column }) {
 function App() {
   const { config: c, mock, message, index, image, loading } = useApp();
   const w = workspace(c);
+  const deckRef = useRef<HTMLDivElement>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  useEffect(() => {
+    const syncVisibility = () => setWindowVisible(!document.hidden);
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => document.removeEventListener("visibilitychange", syncVisibility);
+  }, []);
   useEffect(() => {
     function press(e: KeyboardEvent) {
       const s = get();
@@ -468,7 +544,7 @@ function App() {
               </button>
             </div>
           ) : (
-            <div className="deck">
+            <div className="deck" ref={deckRef}>
               <DndContext
                 sensors={sensors}
                 onDragEnd={({ active, over }) => {
@@ -484,7 +560,7 @@ function App() {
               >
                 <SortableContext items={w.columns} strategy={horizontalListSortingStrategy}>
                   {w.columns.map((col) => (
-                    <Timeline key={col.id + key(col)} col={col} />
+                    <Timeline key={col.id + key(col)} col={col} deckRef={deckRef} />
                   ))}
                 </SortableContext>
               </DndContext>

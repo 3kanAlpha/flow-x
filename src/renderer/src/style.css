@@ -89,8 +89,10 @@ button:hover,
 article:hover {
   background: color-mix(in srgb, var(--blue) 8%, var(--panel));
 }
-button:disabled {
+button:disabled,
+select:disabled {
   opacity: 0.55;
+  cursor: not-allowed;
 }
 svg {
   width: 18px;
@@ -277,6 +279,23 @@ option {
 }
 .sub svg {
   width: 14px;
+}
+.autoBadge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.5;
+  background: color-mix(in srgb, var(--line) 85%, var(--panel));
+  color: var(--muted);
+}
+.autoBadge.active {
+  background: color-mix(in srgb, var(--blue) 14%, var(--panel));
+  color: var(--blue);
+}
+.autoBadge.warn {
+  background: color-mix(in srgb, #f27b7b 14%, var(--panel));
+  color: #f27b7b;
 }
 .scroll {
   overflow: auto;

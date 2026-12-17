@@ -1,5 +1,11 @@
 import { z } from "zod";
 export const kinds = ["フォロー中", "おすすめ", "通知", "メンション", "自分の投稿", "ユーザー"] as const;
+export const refreshIntervals = [0, 30, 60] as const;
+export type RefreshInterval = (typeof refreshIntervals)[number];
+export const columnRefreshIntervals = [-1, 0, 30, 60] as const;
+export type ColumnRefreshInterval = (typeof columnRefreshIntervals)[number];
+const refreshIntervalSchema = z.union([z.literal(0), z.literal(30), z.literal(60)]);
+const columnRefreshIntervalSchema = z.union([z.literal(-1), z.literal(0), z.literal(30), z.literal(60)]);
 export const handle = z.string().regex(/^[A-Za-z0-9_]{1,15}$/);
 const id = z.uuid();
 const name = z.string().max(100);
@@ -34,6 +40,7 @@ const column = source.extend({
   width: z.number().int().min(260).max(900),
   density: z.number().int().min(-1).max(2),
   mode: z.enum(["保留", "自動", "手動"]),
+  refreshInterval: columnRefreshIntervalSchema.default(-1),
   filter,
 });
 export const schema = z
@@ -50,6 +57,7 @@ export const schema = z
     accent: color,
     width: z.number().int().min(260).max(900),
     radius: z.number().min(0).max(24),
+    refreshInterval: refreshIntervalSchema.default(0),
     tray: z.boolean(),
     startup: z.boolean(),
     video: z.boolean(),
@@ -75,6 +83,7 @@ export function defaults(): Config {
     accent: "#479aff",
     width: 350,
     radius: 10,
+    refreshInterval: 0,
     tray: true,
     startup: false,
     video: false,
@@ -131,13 +140,20 @@ export function key(s: Source) {
     ":",
   );
 }
+export function effectiveRefreshInterval(
+  col: Pick<Column, "mode" | "refreshInterval">,
+  globalInterval: RefreshInterval,
+): RefreshInterval {
+  if (col.mode === "手動") return 0;
+  return col.refreshInterval === -1 ? globalInterval : col.refreshInterval;
+}
 export const link = (p: Post) => `https://x.com/${p.user}/status/${p.id}`;
 export type Action =
   | { type: "init" }
   | { type: "save"; config: Config }
   | { type: "login"; id?: string }
   | { type: "remove"; id: string }
-  | { type: "read" | "refresh" | "more" | "inspect"; source: Source; manual?: boolean }
+  | { type: "read" | "refresh" | "more" | "inspect"; source: Source; manual?: boolean; auto?: boolean }
   | { type: "position"; id: string; value?: Position }
   | { type: "open" | "copyImage" | "saveImage"; url: string }
   | { type: "clear" | "export" | "import" | "quit" };
@@ -148,6 +164,7 @@ export type Result = {
   feed?: Feed;
   position?: Position;
   moreStopped?: boolean;
+  skipped?: boolean;
   error?: string;
 };
 export type Bridge = {

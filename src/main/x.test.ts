@@ -401,3 +401,17 @@ it("非表示ウィンドウで自動タブ切替・保持再利用・無限ス�
   const blocked = await fetchFeed(src, "alice", "refresh");
   expect(blocked.errorCode).toBe("rate_limit");
 });
+
+it("該当アカウントのX画面が開いている間、自動更新はエラーにせずスキップする", async () => {
+  const src = { account: "open-win", kind: "フォロー中" as const, user: "" };
+  await observe(src, "alice", vi.fn());
+  expect(windows.has("open-win")).toBe(true);
+
+  const autoRes = await fetchFeed(src, "alice", "refresh", { auto: true });
+  expect(autoRes.skipped).toBe(true);
+  expect(autoRes.error).toBeUndefined();
+
+  const manualRes = await fetchFeed(src, "alice", "refresh");
+  expect(manualRes.skipped).toBeUndefined();
+  expect(manualRes.error).toContain("X画面が開いています");
+});
