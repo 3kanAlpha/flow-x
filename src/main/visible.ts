@@ -2,7 +2,7 @@ import { z } from "zod";
 import { handle, type Post } from "../shared";
 import { mediaURL } from "./posts";
 
-// ユーザーが開いたホーム内の表示済み投稿に限定し、クリックやスクロールは行わない。
+// ユーザーが開いたホーム・プロフィール内の表示済み投稿に限定し、クリックやスクロールは行わない。
 export const visibleScript = String.raw`(()=>{
  const root=document.querySelector('main,[role="main"]')||document.body
  const selected=root.querySelector('[role="tab"][aria-selected="true"],[role="tab"][data-state="active"],[role="tablist"] [aria-current="page"]')
@@ -75,7 +75,9 @@ export function visiblePosts(raw: unknown) {
     ? "おすすめ"
     : /^(フォロー中|Following)$/i.test(page.selected)
       ? "フォロー中"
-      : undefined;
+      : /^(投稿|ポスト|Posts|Tweets)$/i.test(page.selected)
+        ? "投稿"
+        : undefined;
   const posts: Post[] = page.rows.map((r) => ({
     visibleOnly: true,
     ad: r.ad,

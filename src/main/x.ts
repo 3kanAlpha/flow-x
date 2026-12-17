@@ -208,8 +208,6 @@ export async function observe(
       : `${target}を読み込み中`;
   win.on("page-title-updated", (e) => e.preventDefault());
   let confirmed: Promise<boolean> | undefined;
-  let profileReceived = false,
-    postsReceived = false;
   let received = false,
     diagnostic = "",
     closed = false;
@@ -222,25 +220,27 @@ export async function observe(
     title(message);
     receive([], message);
   }
-  const home = s.kind === "おすすめ" || s.kind === "フォロー中";
+  const profilePage = !s.post && (s.kind === "自分の投稿" || s.kind === "ユーザー");
+  const canReadVisible = profilePage || (!s.post && (s.kind === "おすすめ" || s.kind === "フォロー中"));
+  const expectedTab = profilePage ? "投稿" : s.kind;
   let reading = false,
     attempted = false;
   async function readVisible(manual: boolean) {
     if (closed || reading || (!manual && (received || attempted))) return;
     if (!onTarget(s, wc.getURL())) {
-      if (manual) fail("[PAGE] Xのホームを開いてください。");
+      if (manual) fail("[PAGE] 対象のX画面を開いてください。");
       return;
     }
     reading = true;
     try {
       const page = visiblePosts(await wc.executeJavaScriptInIsolatedWorld(1001, [{ code: visibleScript }]));
       if (closed || (!manual && received)) return;
-      if (page.kind && page.kind !== s.kind) {
-        fail(`[TAB] ${instruction}。`);
+      if (page.kind && page.kind !== expectedTab) {
+        fail(`[TAB] Xの「${expectedTab}」タブを選択してください。`);
         return;
       }
       if (!page.posts.length) {
-        if (manual || !diagnostic)
+        if (manual || (!profilePage && !diagnostic))
           fail(
             `[VIEW ${page.articles}/${page.links}] 表示中の投稿を識別できません。タブを確認して Ctrl+Enter で再試行してください。`,
           );
@@ -271,12 +271,12 @@ export async function observe(
       title(`表示中の${page.posts.length}件を取得しました。Ctrl+Enter で追加の取り込みができます`);
       receive(page.posts);
     } catch {
-      if (!closed && !received) fail("[VIEW] 画面を読み取れません。Xのホームを開いて再試行してください。");
+      if (!closed && !received) fail("[VIEW] 画面を読み取れません。対象のX画面を開いて再試行してください。");
     } finally {
       reading = false;
     }
   }
-  if (home) {
+  if (canReadVisible) {
     win.setMenu(
       Menu.buildFromTemplate([
         { label: "表示中の投稿を取り込む", accelerator: "Ctrl+Enter", click: () => void readVisible(true) },
@@ -285,10 +285,10 @@ export async function observe(
     win.setAutoHideMenuBar(false);
     win.setMenuBarVisibility(true);
   }
-  title(home ? `${instruction} ｜ 反応がない場合は Ctrl+Enter` : instruction);
+  title(canReadVisible ? `${instruction} ｜ 反応がない場合は Ctrl+Enter` : instruction);
   // 最初に別タブが表示された場合も、本人が対象タブに切り替えるまで待つ。
   const fallback = setInterval(() => {
-    if (!home || received || closed || attempted) {
+    if (!canReadVisible || received || closed || attempted) {
       clearInterval(fallback);
       return;
     }
@@ -298,7 +298,11 @@ export async function observe(
   }, 5500);
   const timer = setTimeout(() => {
     if (!received && !diagnostic)
-      fail("[WAIT] 対象の応答を待っています。Xの表示とログイン状態を確認してください。");
+      fail(
+        profilePage
+          ? "[WAIT] 投稿を取得できません。Xの「投稿」タブに投稿が表示されたら Ctrl+Enter で取り込めます。"
+          : "[WAIT] 対象の応答を待っています。Xの表示とログイン状態を確認してください。",
+      );
   }, 20000);
   win.on("closed", () => {
     clearTimeout(timer);
@@ -335,7 +339,7 @@ export async function observe(
       const type = operation(s, p.response.url);
       if (!type) return;
       if (type === "other") {
-        if (!received && !pending.size) fail(`[TAB] ${instruction}。`);
+        if (!received && !pending.size) fail(`[TAB] Xの「${expectedTab}」タブを選択してください。`);
         return;
       }
       const status = Number(p.response.status);
@@ -425,15 +429,16 @@ export async function observe(
             fail("[ACCOUNT] 登録したアカウントと一致しません。");
             return;
           }
-          received = true;
+          // プロフィール単独の応答では投稿の監視を終了しない。
+          received ||= !profilePage || !!posts.length;
+          if (profile && diagnostic) {
+            receive([], diagnostic, profile);
+            return;
+          }
           diagnostic = "";
-          profileReceived ||= !!profile;
-          postsReceived ||= !!posts.length;
           title(
-            s.user && !s.post && !(profileReceived && postsReceived)
-              ? profileReceived
-                ? "プロフィールを取得しました。投稿がある場合は表示をお待ちください"
-                : "投稿を取得しました。プロフィールを確認中です"
+            profilePage && !received
+              ? "プロフィールを取得しました。投稿を確認中です（Ctrl+Enter で取り込み）"
               : `${target}を取得しました。画面を閉じてFlowに戻れます`,
           );
           receive(posts, undefined, profile);
@@ -450,7 +455,7 @@ export async function observe(
     } catch {
       if (!closed)
         fail(
-          home
+          canReadVisible
             ? `[${stage}] データを読み取れません。Ctrl+Enter で表示中の投稿を取り込めます。`
             : `[${stage}] データを読み取れません。Xの画面を再読み込みしてください。`,
         );
