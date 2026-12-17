@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { handle, type Post, type Profile } from "../shared";
+import { handle, type LinkCard, type Post, type Profile } from "../shared";
 
 const object = z.record(z.string(), z.unknown());
 function obj(v: unknown): Record<string, unknown> {
@@ -17,6 +17,136 @@ export function mediaURL(input: unknown, host = "pbs.twimg.com") {
     const url = new URL(str(input));
     if (url.protocol === "https:" && url.host === host && !url.username && !url.password) return url.href;
   } catch {}
+}
+export function safeHttpURL(input: unknown) {
+  try {
+    const url = new URL(str(input));
+    if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password) return url.href;
+  } catch {}
+}
+function hostnameOf(rawUrl: string) {
+  try {
+    const host = new URL(rawUrl).hostname.replace(/^www\./i, "");
+    return host.toLowerCase() === "t.co" ? "" : host;
+  } catch {
+    return "";
+  }
+}
+const CARD_IMAGE_KEYS = [
+  "photo_image_full_size_large",
+  "summary_photo_image_large",
+  "thumbnail_image_large",
+  "summary_photo_image",
+  "photo_image_full_size",
+  "thumbnail_image",
+  "player_image_large",
+  "player_image",
+  "photo_image_full_size_original",
+  "summary_photo_image_original",
+  "thumbnail_image_original",
+];
+const NON_LINK_CARD =
+  /(?:^|:)(?:poll\d|audiospace|broadcast|live_event|periscope|moment|community|list|message_me)/i;
+function extractCard(
+  tweet: Record<string, unknown>,
+  external: Map<string, string>,
+  links: Set<string>,
+  targets: Set<string>,
+  quoteUrls: Set<string>,
+): LinkCard | undefined {
+  const cardRoot = obj(tweet.card);
+  if (!Object.keys(cardRoot).length) return;
+  const cardLegacy = obj(cardRoot.legacy);
+  const cardName = str(cardLegacy.name ?? cardRoot.name);
+  if (cardName && NON_LINK_CARD.test(cardName)) return;
+
+  const bindings = new Map<string, Record<string, unknown>>();
+  const rawBindings = cardLegacy.binding_values ?? cardRoot.binding_values;
+  if (Array.isArray(rawBindings)) {
+    for (const entry of rawBindings) {
+      const item = obj(entry);
+      const k = str(item.key);
+      if (k) bindings.set(k, obj(item.value));
+    }
+  } else if (rawBindings && typeof rawBindings === "object") {
+    for (const [k, v] of Object.entries(rawBindings as Record<string, unknown>)) {
+      bindings.set(k, obj(v));
+    }
+  }
+  const bStr = (k: string) => str(bindings.get(k)?.string_value).trim();
+  const bImg = (k: string) => mediaURL(obj(bindings.get(k)?.image_value).url);
+
+  let rawUrl = "";
+  let title = "";
+  let description = "";
+  let domain = "";
+  let image: string | undefined;
+
+  const unifiedSource = bindings.get("unified_card")?.string_value ?? cardLegacy.unified_card ?? cardRoot.unified_card;
+  if (unifiedSource) {
+    let unified: Record<string, unknown> = {};
+    if (typeof unifiedSource === "string") {
+      try {
+        unified = obj(JSON.parse(unifiedSource));
+      } catch {}
+    } else {
+      unified = obj(unifiedSource);
+    }
+    for (const dest of Object.values(obj(unified.destination_objects))) {
+      const d = obj(dest);
+      const urlData = obj(obj(d.data).url_data);
+      const u = str(urlData.url);
+      if (u) {
+        rawUrl = u;
+        domain = str(urlData.vanity).trim();
+        break;
+      }
+    }
+    for (const comp of Object.values(obj(unified.component_objects))) {
+      const c = obj(comp);
+      const data = obj(c.data);
+      if (c.type === "details") {
+        title ||= str(obj(data.title).content).trim();
+        description ||= str(obj(data.subtitle).content).trim();
+      }
+    }
+    for (const media of Object.values(obj(unified.media_entities))) {
+      const found = mediaURL(obj(media).media_url_https);
+      if (found) {
+        image = found;
+        break;
+      }
+    }
+  }
+
+  rawUrl ||= bStr("card_url") || str(cardLegacy.url) || str(cardRoot.url) || str(cardRoot.rest_id);
+  title ||= bStr("title") || str(cardRoot.title).trim();
+  description ||= bStr("description") || str(cardRoot.description).trim();
+  domain ||= bStr("vanity_url") || bStr("domain") || str(cardRoot.domain).trim();
+  if (!image) {
+    for (const k of CARD_IMAGE_KEYS) {
+      const candidate = bImg(k);
+      if (candidate) {
+        image = candidate;
+        break;
+      }
+    }
+    image ||= mediaURL(cardRoot.image_url);
+  }
+
+  const resolved = external.get(rawUrl) ?? rawUrl;
+  const url = safeHttpURL(resolved);
+  if (!url) return;
+  if (links.has(rawUrl) || targets.has(url) || quoteUrls.has(rawUrl) || quoteUrls.has(url)) return;
+  if (!title && !description && !image) return;
+  const finalDomain = domain || hostnameOf(url);
+  return {
+    url,
+    title: title ? title.slice(0, 300) : undefined,
+    description: description && description !== title ? description.slice(0, 400) : undefined,
+    domain: finalDomain ? finalDomain.slice(0, 120) : undefined,
+    image,
+  };
 }
 function count(v: unknown) {
   return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
@@ -126,9 +256,13 @@ function post(raw: unknown, depth = 0): Post | undefined {
       if (str(ref.url)) links.add(str(ref.url));
     }
   }
-  const urls = [...arr(t.url_entities), ...arr(obj(l.entities).urls), ...arr(obj(note.entity_set).urls)].map(
-    obj,
-  );
+  const urls = [
+    ...arr(t.url_entities),
+    ...arr(obj(t.entities).urls),
+    ...arr(obj(details.entities).urls),
+    ...arr(obj(l.entities).urls),
+    ...arr(obj(note.entity_set).urls),
+  ].map(obj);
   const external = new Map<string, string>();
   for (const e of urls) {
     const short = str(e.url),
@@ -137,6 +271,10 @@ function post(raw: unknown, depth = 0): Post | undefined {
     if (media.length && targets.has(expanded)) links.add(short);
     else external.set(short, expanded || short);
   }
+  const quotePermalink = obj(l.quoted_status_permalink);
+  const quoteUrls = new Set<string>(
+    [str(quotePermalink.url), str(quotePermalink.expanded)].filter(Boolean),
+  );
   // URL が省略される形式では、添付情報があり、通常リンクでも引用でもない末尾だけを対象にする。
   const trailing = text.match(/https?:\/\/t\.co\/[A-Za-z0-9]+(?=\s*$)/)?.[0];
   const end = arr(details.display_text_range)[1];
@@ -150,7 +288,7 @@ function post(raw: unknown, depth = 0): Post | undefined {
     trailing &&
     !links.size &&
     !external.has(trailing) &&
-    trailing !== str(obj(l.quoted_status_permalink).url) &&
+    trailing !== str(quotePermalink.url) &&
     (targets.size || hidden)
   )
     links.add(trailing);
@@ -160,13 +298,14 @@ function post(raw: unknown, depth = 0): Post | undefined {
   const link = urls.find(
     (e) => str(e.expanded_url) && !links.has(str(e.url)) && !targets.has(str(e.expanded_url)),
   );
+  const card = extractCard(t, external, links, targets, quoteUrls);
   const timestamp = Number(details.created_at_ms);
   const created =
     Number.isFinite(timestamp) && timestamp > 0 && timestamp < 8640000000000000
       ? timestamp
       : Date.parse(str(l.created_at)) || 0;
   const quote = post(obj(t.quoted_status_result ?? t.quoted_tweet_results).result, depth + 1);
-  if (!text.trim() && !media.length && !quote) return;
+  if (!text.trim() && !media.length && !quote && !card) return;
   return {
     id,
     user,
@@ -193,6 +332,7 @@ function post(raw: unknown, depth = 0): Post | undefined {
       obj(t.views).count,
     ].map((n) => String(n ?? "–")),
     link: str(link?.expanded_url),
+    card,
   };
 }
 export function emptyNotifications(payload: unknown) {
@@ -363,6 +503,7 @@ export function incomplete(p: Post) {
     !p.time &&
     !p.quote &&
     !p.media.length &&
+    !p.card &&
     !p.notice &&
     !p.noticeOnly &&
     p.stats?.slice(0, 3).every((n) => n === "–")
@@ -384,7 +525,13 @@ function combinePost(old: Post | undefined, incoming: Post): Post {
   }
   if (incoming.visibleOnly && !old.visibleOnly) {
     const stats = old.stats?.map((n, i) => (n === "–" ? (incoming.stats?.[i] ?? n) : n)) ?? incoming.stats;
-    return { ...old, stats, ad: old.ad || incoming.ad, pinned: incoming.pinned ?? old.pinned };
+    return {
+      ...old,
+      stats,
+      ad: old.ad || incoming.ad,
+      pinned: incoming.pinned ?? old.pinned,
+      card: old.card ?? incoming.card,
+    };
   }
   // 通常の応答で画像や数値が省略されていれば、画面から取得済みの情報で補う。
   if (old.visibleOnly) {
@@ -396,6 +543,7 @@ function combinePost(old: Post | undefined, incoming: Post): Post {
       ad: old.ad || incoming.ad,
       pinned: incoming.pinned ?? old.pinned,
       media: incoming.media.length ? incoming.media : old.media,
+      card: incoming.visibleOnly ? incoming.card : (incoming.card ?? old.card),
     };
   }
   return { ...incoming, cachedAt: old.cachedAt ?? incoming.cachedAt };

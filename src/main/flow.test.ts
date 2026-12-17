@@ -359,6 +359,111 @@ describe("X応答の正規化", () => {
     };
     expect(parse(payload)).toMatchObject([{ id: "42", notice: "通知テスト", time: 1700000000000 }]);
   });
+  it("外部URLの埋め込みカードを新旧GraphQL・unified_cardから抽出し、投票カード等は除外する", () => {
+    const withCard = {
+      ...tweet,
+      rest_id: "501",
+      legacy: {},
+      details: { full_text: "リリースしました https://t.co/gh1", created_at_ms: "1700000000000" },
+      url_entities: [{ url: "https://t.co/gh1", expanded_url: "https://github.com/example/repo/releases/tag/v1" }],
+      card: {
+        rest_id: "https://t.co/gh1",
+        legacy: {
+          name: "summary_large_image",
+          url: "https://t.co/gh1",
+          binding_values: [
+            { key: "title", value: { string_value: "Release v1 · example/repo" } },
+            { key: "description", value: { string_value: "Windows専用パッチ" } },
+            { key: "vanity_url", value: { string_value: "github.com" } },
+            { key: "card_url", value: { string_value: "https://t.co/gh1" } },
+            {
+              key: "summary_photo_image_large",
+              value: { image_value: { url: "https://pbs.twimg.com/card_img/123/thumb.jpg" } },
+            },
+          ],
+        },
+      },
+    };
+    expect(parse({ tweet_results: { result: withCard } })).toMatchObject([
+      {
+        id: "501",
+        text: "リリースしました https://github.com/example/repo/releases/tag/v1",
+        link: "https://github.com/example/repo/releases/tag/v1",
+        card: {
+          url: "https://github.com/example/repo/releases/tag/v1",
+          title: "Release v1 · example/repo",
+          description: "Windows専用パッチ",
+          domain: "github.com",
+          image: "https://pbs.twimg.com/card_img/123/thumb.jpg",
+        },
+      },
+    ]);
+
+    const unified = {
+      ...tweet,
+      rest_id: "502",
+      legacy: { full_text: "" },
+      card: {
+        legacy: {
+          name: "unified_card",
+          binding_values: [
+            {
+              key: "unified_card",
+              value: {
+                string_value: JSON.stringify({
+                  destination_objects: {
+                    d1: {
+                      type: "browser",
+                      data: { url_data: { url: "https://example.org/docs", vanity: "example.org" } },
+                    },
+                  },
+                  component_objects: {
+                    c1: {
+                      type: "details",
+                      data: {
+                        title: { content: "公式ドキュメント" },
+                        subtitle: { content: "導入手順のまとめ" },
+                      },
+                    },
+                  },
+                  media_entities: {
+                    m1: { media_url_https: "https://pbs.twimg.com/card_img/999/doc.png" },
+                  },
+                }),
+              },
+            },
+          ],
+        },
+      },
+    };
+    expect(parse({ tweet_results: { result: unified } })).toMatchObject([
+      {
+        id: "502",
+        text: "",
+        card: {
+          url: "https://example.org/docs",
+          title: "公式ドキュメント",
+          description: "導入手順のまとめ",
+          domain: "example.org",
+          image: "https://pbs.twimg.com/card_img/999/doc.png",
+        },
+      },
+    ]);
+
+    const poll = {
+      ...tweet,
+      rest_id: "503",
+      legacy: { full_text: "アンケート" },
+      card: {
+        legacy: {
+          name: "poll2choice_text_only",
+          url: "https://t.co/poll",
+          binding_values: [{ key: "title", value: { string_value: "選択肢" } }],
+        },
+      },
+    };
+    expect(parse({ tweet_results: { result: poll } })[0].card).toBeUndefined();
+  });
   it("長文と動画の変換で高画質のMP4を優先する", () => {
     const result = {
       ...tweet,

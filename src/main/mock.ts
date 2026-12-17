@@ -64,6 +64,17 @@ export function samples(s: Source, start: number, count = 30): Post[] {
     }
     if (j === 3) {
       p.link = "https://museum.example.org/exhibitions/2026/spring-retrospective-special";
+      p.card = {
+        url: p.link,
+        title: "春の企画展 特別解説ページ — 東京の美術館めぐり",
+        description: "展示作品の見どころと音声ガイドの案内をまとめています。",
+        domain: "museum.example.org",
+        image:
+          "data:image/svg+xml," +
+          encodeURIComponent(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 314"><defs><linearGradient id="cg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#1e3a5f"/><stop offset="1" stop-color="#3b82f6"/></linearGradient></defs><rect width="600" height="314" fill="url(#cg)"/><rect x="44" y="48" width="512" height="218" rx="16" fill="#ffffff" opacity="0.14"/><text x="72" y="136" fill="#ffffff" font-family="sans-serif" font-size="30" font-weight="700">Spring Exhibition 2026</text><text x="72" y="182" fill="#dbeafe" font-family="sans-serif" font-size="18">museum.example.org</text></svg>',
+          ),
+      };
     }
     if (j === 0)
       p.media = [0, 1].map((k) => ({

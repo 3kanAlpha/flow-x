@@ -32,7 +32,7 @@ async function main() {
         ses.protocol.handle("https", (req) => {
           if (number === 2 && new URL(req.url).pathname === "/home" && ++secondVisits > 1) {
             return new Response(
-              '<main><span role="tab" aria-selected="true">For you</span><article><div role="link"><img src="https://pbs.twimg.com/profile_images/1/a.jpg"><span>MockUser</span><span>@mock</span></div><a href="/mock/status/987"><time datetime="2026-01-01T12:00:00Z">now</time></a><div data-testid="tweetText">Second account post</div><div role="link"><a href="/mock/status/987/photo/1"><img src="https://pbs.twimg.com/media/m1.jpg"></a></div><div role="group" aria-label="7 replies, 213 reposts, 1,234 views"><button aria-label="123 likes"></button></div></article><article><a href="/mock/status/988">ad</a><span>Ad</span><p>Test promotion</p></article><article><span>固定</span><div><a href="/mock">MockUser</a><span>@mock</span><span>·</span><a href="/mock/status/990">1時間</a></div><div>自己引用コメント</div><div role="article"><div><span>引用表示名</span></div><div><span>@mock</span><span>·</span><a href="/mock/status/989">3日前</a></div><div>引用元の投稿</div></div><div role="group"><span>5</span><span>12</span></div></article></main>',
+              '<main><span role="tab" aria-selected="true">For you</span><article><div role="link"><img src="https://pbs.twimg.com/profile_images/1/a.jpg"><span>MockUser</span><span>@mock</span></div><a href="/mock/status/987"><time datetime="2026-01-01T12:00:00Z">now</time></a><div data-testid="tweetText">Second account post</div><div role="link"><a href="/mock/status/987/photo/1"><img src="https://pbs.twimg.com/media/m1.jpg"></a></div><div role="group" aria-label="7 replies, 213 reposts, 1,234 views"><button aria-label="123 likes"></button></div></article><article><a href="/mock/status/988">ad</a><span>Ad</span><p>Test promotion</p></article><article><span>固定</span><div><a href="/mock">MockUser</a><span>@mock</span><span>·</span><a href="/mock/status/990">1時間</a></div><div>自己引用コメント</div><div role="article"><div><span>引用表示名</span></div><div><span>@mock</span><span>·</span><a href="/mock/status/989">3日前</a></div><div>引用元の投稿</div></div><div role="group"><span>5</span><span>12</span></div></article><article><div><a href="/mock">MockUser</a><span>@mock</span><span>·</span><a href="/mock/status/991">8月28日</a></div><div>ASIOの無音バグを修正しました<br>実装の都合上Windows専用です</div><div><a href="https://t.co/gh123" target="_blank"><img src="https://pbs.twimg.com/card_img/991/release.jpg"><div>Release Pre 0.5.0 (Hotfix) · example/repo</div></a><a href="https://t.co/gh123" target="_blank">github.comから</a></div><div role="group"><button aria-label="0 replies">0</button><button aria-label="0 reposts">0</button><button aria-label="0 likes">0</button></div></article><article><div><a href="/mock">MockUser</a><span>@mock</span><span>·</span><a href="/mock/status/992">8月29日</a></div><div>詳しくはこちら <a href="https://t.co/inline1">example.com/inline</a> です</div><div role="group"><button aria-label="1 replies">1</button></div></article></main>',
               { headers: { "content-type": "text/html; charset=utf-8" } },
             );
           }
@@ -296,9 +296,29 @@ async function main() {
         items.some((p) => p.id === "989")
       )
         throw Error(`自己引用またはピン留めの構造化に失敗しました: ${JSON.stringify(items)}`);
+      const cardPost = items.find((p) => p.id === "991");
+      if (
+        !cardPost ||
+        cardPost.text !== "ASIOの無音バグを修正しました\n実装の都合上Windows専用です" ||
+        cardPost.card?.url !== "https://t.co/gh123" ||
+        cardPost.card?.title !== "Release Pre 0.5.0 (Hotfix) · example/repo" ||
+        cardPost.card?.domain !== "github.com" ||
+        cardPost.card?.image !== "https://pbs.twimg.com/card_img/991/release.jpg"
+      )
+        throw Error(`x-web外部URL埋め込みカードの抽出に失敗しました: ${JSON.stringify(cardPost)}`);
+      const inlinePost = items.find((p) => p.id === "992");
+      if (!inlinePost || inlinePost.card || !inlinePost.text.includes("example.com/inline"))
+        throw Error(`本文中の通常リンクが埋め込みカードとして誤認されました: ${JSON.stringify(inlinePost)}`);
     } finally {
       db.close();
     }
+    await p
+      .locator(".column")
+      .last()
+      .locator(".linkCard")
+      .getByText("Release Pre 0.5.0 (Hotfix) · example/repo", { exact: true })
+      .waitFor();
+    await p.locator(".column").last().locator(".linkCard").getByText("github.com", { exact: true }).waitFor();
 
     // 読み込み失敗時もキャッシュを残してエラー表示し、「X画面で確認」を押したときだけ可視ウィンドウを開く。
     await p.locator(".column").nth(1).getByRole("button", { name: "更新", exact: true }).click();

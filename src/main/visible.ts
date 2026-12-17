@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { handle, type Post } from "../shared";
-import { mediaURL, notification } from "./posts";
+import { handle, type LinkCard, type Post } from "../shared";
+import { mediaURL, notification, safeHttpURL } from "./posts";
 
 const MONTHS: Record<string, number> = {
   jan: 0,
@@ -96,10 +96,245 @@ const avatarHelper = String.raw`
   }
 `;
 
+const cardHelper = String.raw`
+  const cardImgRe=/https:\/\/pbs\.twimg\.com\/(?:card_img|news_img)\/[^\s"')]+/
+  const attrDomainRe=/^(?:([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)から|From\s+([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+))$/i
+  const bareDomainRe=/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i
+  function inEl(el,container){return !!(container&&(el===container||container.contains(el)))}
+  function inAny(el,list){return list.some(c=>inEl(el,c))}
+  function containsAny(el,list){return list.some(c=>inEl(c,el))}
+  function extractAttrDomain(text){
+   const m=(text||'').trim().match(attrDomainRe)
+   return m?(m[1]||m[2]||''):''
+  }
+  function isExternalAnchor(a){
+   if(!a||a.tagName!=='A'||!a.href)return false
+   if(!/^https?:$/i.test(a.protocol))return false
+   const h=a.hostname.toLowerCase()
+   return h!=='x.com'&&h!=='www.x.com'&&h!=='twitter.com'&&h!=='www.twitter.com'&&h!=='mobile.twitter.com'
+  }
+  function readCardImage(el){
+   for(const img of el.querySelectorAll('img[src]')){
+    const src=img.src||''
+    if(/^https:\/\/pbs\.twimg\.com\/(?:card_img|news_img)\//i.test(src))return src
+   }
+   for(const node of el.querySelectorAll('[style*="card_img"],[style*="news_img"]')){
+    const m=(node.getAttribute('style')||'').match(cardImgRe)
+    if(m)return m[0]
+   }
+   for(const img of el.querySelectorAll('img[src^="https://pbs.twimg.com/"]')){
+    const src=img.src||''
+    if(!src.includes('/profile_images/')&&!src.includes('/media/'))return src
+   }
+   return ''
+  }
+  function hasInlineTextSibling(el){
+   const parent=el.parentElement
+   if(!parent)return false
+   for(const node of parent.childNodes){
+    if(node===el)continue
+    if(node.nodeType===3&&(node.textContent||'').trim())return true
+   }
+   return false
+  }
+  function collectCardNodes(box,invalid){
+   const nodes=[box]
+   const primaryLinks=new Set(
+    (box.tagName==='A'?[box]:Array.from(box.querySelectorAll('a[href]')))
+     .filter(isExternalAnchor)
+     .map(a=>a.href)
+   )
+   const hasCardImg=!!readCardImage(box)
+   const hasSameLink=el=>{
+    if(!el||!primaryLinks.size)return false
+    if(el.tagName==='A'&&primaryLinks.has(el.href))return true
+    return Array.from(el.querySelectorAll('a[href]')).some(a=>primaryLinks.has(a.href))
+   }
+   const isAttrNode=el=>{
+    if(!el||invalid(el))return false
+    const t=(el.innerText||'').trim()
+    if(!t)return false
+    if(extractAttrDomain(t))return true
+    if(hasSameLink(el)&&bareDomainRe.test(t))return true
+    return false
+   }
+   let cur=box
+   for(let depth=0;depth<4&&cur;depth++){
+    let next=cur.nextElementSibling
+    let matched=false
+    for(let step=0;step<2&&next&&!invalid(next);step++){
+     if(isAttrNode(next)){
+      nodes.push(next)
+      matched=true
+      break
+     }
+     if(hasSameLink(next)){
+      nodes.push(next)
+      matched=true
+      next=next.nextElementSibling
+      continue
+     }
+     if(hasCardImg&&!next.querySelector('article,[role="article"],[role="group"]')&&isAttrNode(next.nextElementSibling)){
+      nodes.push(next,next.nextElementSibling)
+      matched=true
+      break
+     }
+     break
+    }
+    if(matched)break
+    const parent=cur.parentElement
+    if(!parent||invalid(parent))break
+    if(parent.children.length===1&&(parent.innerText||'').trim()===(cur.innerText||'').trim()){
+     cur=parent
+     continue
+    }
+    break
+   }
+   return nodes
+  }
+  function findLinkCard(container,outerLink,quoteEl){
+   const outerAvatar=container.querySelector('img[src^="https://pbs.twimg.com/profile_images/"],[style*="profile_images"]')
+   const outerAuthor=container.querySelector('[data-testid="User-Name"],[data-testid="UserName"]')
+   const outerTime=container.querySelector('time')
+   const groups=Array.from(container.querySelectorAll('[role="group"]'))
+   const outerGroup=groups[groups.length-1]||null
+   const invalid=box=>!box||box===container||inEl(box,quoteEl)||inEl(quoteEl,box)||inEl(outerLink,box)||inEl(outerAvatar,box)||inEl(outerAuthor,box)||inEl(outerTime,box)||inEl(outerGroup,box)||!!box.querySelector('[data-testid="tweetText"]')
+
+   let box=Array.from(container.querySelectorAll('[data-testid="card.wrapper"]')).find(el=>!invalid(el))||null
+
+   if(!box){
+    const imgNode=Array.from(container.querySelectorAll('img[src^="https://pbs.twimg.com/card_img/"],img[src^="https://pbs.twimg.com/news_img/"],[style*="pbs.twimg.com/card_img/"],[style*="pbs.twimg.com/news_img/"]'))
+     .find(el=>!inEl(el,quoteEl)&&!inEl(el,outerAvatar))
+    if(imgNode){
+     const anchor=imgNode.closest('a[href]')
+     if(anchor&&!invalid(anchor))box=anchor
+     else{
+      let node=imgNode.parentElement
+      while(node&&node!==container){
+       if(invalid(node))break
+       box=node
+       if(node.matches('[role="link"],a'))break
+       if(node.parentElement&&!invalid(node.parentElement)&&node.parentElement.children.length>1&&(node.innerText||'').trim())break
+       node=node.parentElement
+      }
+     }
+    }
+   }
+
+   if(!box){
+    const anchors=Array.from(container.querySelectorAll('a[href]')).filter(a=>
+     isExternalAnchor(a)&&!invalid(a)&&!a.closest('[data-testid="tweetText"],button,[role="button"],[role="group"],[data-testid="User-Name"],[data-testid="UserName"]')
+    )
+    for(const a of anchors){
+     const hasImg=!!readCardImage(a)
+     const hasAttr=collectCardNodes(a,invalid).length>1
+     const lines=(a.innerText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
+     const looksSummary=!hasInlineTextSibling(a)&&lines.length>=2&&(
+      bareDomainRe.test(lines[0])||
+      bareDomainRe.test(lines[lines.length-1])||
+      !!extractAttrDomain(lines[lines.length-1])||
+      !!a.querySelector('svg')
+     )
+     if(hasImg||hasAttr||looksSummary){
+      box=a
+      break
+     }
+    }
+   }
+
+   if(!box)return {nodes:[],card:undefined}
+   const nodes=collectCardNodes(box,invalid)
+   const anchors=[]
+   for(const n of nodes){
+    if(n.tagName==='A'&&n.href)anchors.push(n)
+    for(const a of n.querySelectorAll('a[href]'))anchors.push(a)
+   }
+   const validAnchors=anchors.filter(a=>a!==outerLink&&/^https?:$/i.test(a.protocol))
+   const extAnchors=validAnchors.filter(isExternalAnchor)
+   const pickUrl=list=>{
+    for(const a of list){
+     const titleAttr=(a.getAttribute('title')||'').trim()
+     if(/^https?:\/\/(?!t\.co\/)/i.test(titleAttr))return titleAttr
+    }
+    const nonTco=list.find(a=>a.hostname.toLowerCase()!=='t.co')
+    return (nonTco||list[0])?.href||''
+   }
+   const url=pickUrl(extAnchors)||pickUrl(validAnchors)
+   let image=''
+   for(const n of nodes){
+    image=readCardImage(n)
+    if(image)break
+   }
+   const rawLines=[]
+   for(const n of nodes){
+    for(const line of (n.innerText||'').split(/\r?\n/)){
+     const t=line.trim()
+     if(t&&t!=='·'&&t!=='・')rawLines.push(t)
+    }
+   }
+   let domain=''
+   const kept=[]
+   for(const line of rawLines){
+    const attr=extractAttrDomain(line)
+    if(attr){
+     domain=domain||attr
+     continue
+    }
+    if(kept[kept.length-1]!==line)kept.push(line)
+   }
+   if(!domain&&kept.length>=2&&bareDomainRe.test(kept[0]))domain=kept.shift()
+   else if(!domain&&kept.length>=2&&bareDomainRe.test(kept[kept.length-1]))domain=kept.pop()
+   let title=kept[0]||''
+   const description=kept.slice(1).join(' ').trim()
+   if(!title){
+    for(const n of nodes){
+     const alt=(n.querySelector('img[alt]')?.getAttribute('alt')||'').trim()
+     if(alt&&!/^(?:Image|画像|Embedded image)$/i.test(alt)){title=alt;break}
+    }
+   }
+   if(!domain&&url){
+    try{
+     const host=new URL(url).hostname.replace(/^www\./i,'')
+     if(host.toLowerCase()!=='t.co')domain=host
+    }catch{}
+   }
+   if(!url&&!title&&!image)return {nodes,card:undefined}
+   return {
+    nodes,
+    card:{
+     url:url||undefined,
+     title:title?title.slice(0,300):undefined,
+     description:description&&description!==title?description.slice(0,400):undefined,
+     domain:domain?domain.slice(0,120):undefined,
+     image:image||undefined,
+    }
+   }
+  }
+  function stripSkippedLines(allLines,skips){
+   let lines=allLines
+   const topSkips=skips.filter((el,i)=>el&&!skips.some((o,j)=>i!==j&&o&&o.contains(el)))
+   for(const skipEl of topSkips){
+    const skipLines=(skipEl.innerText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
+    if(!skipLines.length||skipLines.length>lines.length)continue
+    let removeStart=-1
+    for(let i=lines.length-skipLines.length;i>=0;i--){
+     let ok=true
+     for(let j=0;j<skipLines.length;j++){
+      if(lines[i+j]!==skipLines[j]){ok=false;break}
+     }
+     if(ok){removeStart=i;break}
+    }
+    if(removeStart>=0)lines=[...lines.slice(0,removeStart),...lines.slice(removeStart+skipLines.length)]
+   }
+   return lines
+  }
+`;
+
 // ユーザーが開いたホーム・プロフィール内の表示済み投稿に限定し、クリックやスクロールは行わない。
 export const visibleScript = String.raw`(()=>{
  ${statsHelper}
  ${avatarHelper}
+ ${cardHelper}
  const dateToken='(?:(?:\\d{4}年)?\\d{1,2}月\\d{1,2}日|\\d+\\s*(?:秒前?|分前?|時間前?|日前?|[smhd])|[A-Za-z]{3}\\s+\\d{1,2}(?:,\\s*\\d{4})?)'
  const dateLine=new RegExp('^'+dateToken+'$','i')
  const dateEndRe=new RegExp('^'+dateToken+'\\s*$','i')
@@ -129,7 +364,6 @@ export const visibleScript = String.raw`(()=>{
   rest=rest.replace(/^[·・\s]+/,'').replace(dateEndRe,'').trim()
   return rest===''
  }
- function inEl(el,container){return !!(container&&(el===container||container.contains(el)))}
  function hasOtherStatusLink(el,outerId){
   return Array.from(el.querySelectorAll('a[href*="/status/"]')).some(a=>{
    if(a.origin!=='https://x.com')return false
@@ -179,13 +413,13 @@ export const visibleScript = String.raw`(()=>{
   }
   return null
  }
- function readName(container,user,skip){
-  const author=Array.from(container.querySelectorAll('[data-testid="User-Name"],[data-testid="UserName"]')).find(el=>!inEl(el,skip))
+ function readName(container,user,skips){
+  const author=Array.from(container.querySelectorAll('[data-testid="User-Name"],[data-testid="UserName"]')).find(el=>!inAny(el,skips))
   if(author){
    const first=(author.innerText||'').split('\n')[0]?.trim()
    if(first&&!first.startsWith('@'))return first
   }
-  const link=Array.from(container.querySelectorAll('a')).find(a=>!inEl(a,skip)&&a.pathname.toLowerCase()==='/'+user.toLowerCase()&&a.innerText.trim()&&!a.innerText.trim().startsWith('@'))
+  const link=Array.from(container.querySelectorAll('a')).find(a=>!inAny(a,skips)&&a.pathname.toLowerCase()==='/'+user.toLowerCase()&&a.innerText.trim()&&!a.innerText.trim().startsWith('@'))
   if(link){
    const first=(link.innerText||'').split('\n')[0]?.trim()
    if(first&&!first.startsWith('@'))return first
@@ -204,49 +438,40 @@ export const visibleScript = String.raw`(()=>{
   }
   return user
  }
- function readBody(container,name,user,skip){
-  const tweetText=Array.from(container.querySelectorAll('[data-testid="tweetText"]')).find(el=>!inEl(el,skip))
+ function readBody(container,name,user,skips,cardDomain){
+  const tweetText=Array.from(container.querySelectorAll('[data-testid="tweetText"]')).find(el=>!inAny(el,skips))
   if(tweetText)return (tweetText.innerText||'').trim()
-  const valid=el=>!inEl(el,skip)&&!el.closest(excludeSel)&&!el.querySelector('time,[role="group"],img[src*="profile_images"],a[href*="/status/"]')
-  const langTexts=Array.from(container.querySelectorAll('[lang]'))
-   .filter(el=>valid(el)&&!el.parentElement?.closest('[lang]'))
+  const valid=el=>!inAny(el,skips)&&!containsAny(el,skips)&&!el.closest(excludeSel)&&!el.querySelector('time,[role="group"],img[src*="profile_images"],a[href*="/status/"]')
+  const langEls=Array.from(container.querySelectorAll('[lang]')).filter(valid)
+  const langTexts=langEls
+   .filter(el=>!langEls.some(other=>other!==el&&other.contains(el)))
    .map(el=>(el.innerText||'').trim())
    .filter(Boolean)
   if(langTexts.length){
    const filtered=langTexts.filter(t=>!isHeaderLine(t,name,user))
    if(filtered.length)return filtered.join('\n')
   }
-  const pTexts=Array.from(container.querySelectorAll('p'))
-   .filter(el=>valid(el)&&!el.parentElement?.closest('p'))
+  const pEls=Array.from(container.querySelectorAll('p')).filter(valid)
+  const pTexts=pEls
+   .filter(el=>!pEls.some(other=>other!==el&&other.contains(el)))
    .map(el=>(el.innerText||'').trim())
    .filter(Boolean)
   if(pTexts.length){
    const filtered=pTexts.filter(t=>!isHeaderLine(t,name,user))
    if(filtered.length)return filtered.join('\n')
   }
-  // 明示的な本文要素がない場合は、引用枠・投稿者・日時・反応数・ボタンの文字列を除いた本文行のみを抽出する。
+  // 明示的な本文要素がない場合は、引用枠・埋め込みカード・投稿者・日時・反応数・ボタンの文字列を除いた本文行のみを抽出する。
   const ignored=new Set()
   for(const el of container.querySelectorAll(excludeSel)){
-   if(inEl(el,skip))continue
+   if(inAny(el,skips))continue
    for(const line of (el.innerText||'').split(/\r?\n/)){
     const t=line.trim()
     if(t)ignored.add(t)
    }
   }
-  const skipLines=skip?(skip.innerText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean):[]
   const allLines=(container.innerText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
-  // 自己引用でも外側の投稿者行を誤って削らないよう、引用枠の連続行ブロックを末尾側から探して除外する。
-  let removeStart=-1
-  if(skipLines.length&&skipLines.length<=allLines.length){
-   for(let i=allLines.length-skipLines.length;i>=0;i--){
-    let ok=true
-    for(let j=0;j<skipLines.length;j++){
-     if(allLines[i+j]!==skipLines[j]){ok=false;break}
-    }
-    if(ok){removeStart=i;break}
-   }
-  }
-  const lines=removeStart>=0?[...allLines.slice(0,removeStart),...allLines.slice(removeStart+skipLines.length)]:allLines
+  // 自己引用でも外側の投稿者行を誤って削らないよう、除外要素の連続行ブロックを末尾側から探して除外する。
+  const lines=stripSkippedLines(allLines,skips)
   // 先頭付近に @user のヘッダ行がある場合は、その行以前（表示名・バッジ等）をまとめてヘッダとして飛ばす。
   let startIdx=0
   const headerAtIdx=lines.slice(0,6).findIndex(l=>isAtHeaderLine(l,user))
@@ -273,14 +498,15 @@ export const visibleScript = String.raw`(()=>{
     /^[0-9]+(?:[.,][0-9]+)*[KMB万億]?$/i.test(tail)||
     /^[0-9]+(?:[.,][0-9]+)*[KMB万億]?\s*(?:件の)?(?:表示|返信|リポスト|いいね|views?|replies|reposts?|likes?)$/i.test(tail)||
     /^(さらに表示|Show more|翻訳する|ポストを翻訳|Translate post|広告|プロモーション|Ad|Promoted|Sponsored)$/i.test(tail)||
+    (cardDomain&&extractAttrDomain(tail).toLowerCase()===cardDomain.toLowerCase())||
     ignored.has(tail)
    )cleaned.pop()
    else break
   }
   return cleaned.join('\n').replace(/\s*(?:さらに表示|Show more)\s*$/i,'').trim()
  }
- function readTime(container,statusLink,skip){
-  const t=Array.from(container.querySelectorAll('time')).find(el=>!inEl(el,skip))
+ function readTime(container,statusLink,skips){
+  const t=Array.from(container.querySelectorAll('time')).find(el=>!inAny(el,skips))
   const timeAttr=t?.getAttribute('datetime')||''
   if(timeAttr)return timeAttr
   const linkDate=(statusLink?.innerText||'').trim()
@@ -301,18 +527,21 @@ export const visibleScript = String.raw`(()=>{
   const handleMatch=qLines.slice(0,6).map(l=>l.match(/@([A-Za-z0-9_]{1,15})(?:$|\s|[·・])/)?.[1]).find(Boolean)
   const qUser=qMatch?.[1]||handleMatch||''
   if(!qUser)return undefined
-  const qName=readName(quoteEl,qUser,null)
-  const qPhotos=Array.from(quoteEl.querySelectorAll('img[src^="https://pbs.twimg.com/media/"]')).slice(0,4).map(img=>img.src)
-  const qBody=readBody(quoteEl,qName,qUser,null)
-  if(!qBody&&!qPhotos.length)return undefined
+  const qCardInfo=findLinkCard(quoteEl,qLink,null)
+  const qSkips=qCardInfo.nodes
+  const qName=readName(quoteEl,qUser,qSkips)
+  const qPhotos=Array.from(quoteEl.querySelectorAll('img[src^="https://pbs.twimg.com/media/"]')).filter(img=>!inAny(img,qSkips)).slice(0,4).map(img=>img.src)
+  const qBody=readBody(quoteEl,qName,qUser,qSkips,qCardInfo.card?.domain||'')
+  if(!qBody&&!qPhotos.length&&!qCardInfo.card)return undefined
   return {
    id:qMatch?.[2]||outerId,
    user:qUser,
    name:qName||qUser,
    text:qBody.slice(0,10000),
-   time:readTime(quoteEl,qLink,null),
+   time:readTime(quoteEl,qLink,qSkips),
    avatar:readAvatars(quoteEl,1)[0],
    photos:qPhotos,
+   card:qCardInfo.card,
   }
  }
  const root=document.querySelector('main,[role="main"]')||document.body
@@ -339,18 +568,20 @@ export const visibleScript = String.raw`(()=>{
   if(!card||cards.has(card))continue
   cards.add(card)
   const quoteEl=findQuoteEl(card,link,match[2])
-  const photos=Array.from(card.querySelectorAll('img[src^="https://pbs.twimg.com/media/"]')).filter(img=>!inEl(img,quoteEl)).slice(0,4).map(img=>img.src)
-  const name=readName(card,match[1],quoteEl)
-  const body=readBody(card,name,match[1],quoteEl)
+  const cardInfo=findLinkCard(card,link,quoteEl)
+  const skips=[quoteEl,...cardInfo.nodes].filter(Boolean)
+  const photos=Array.from(card.querySelectorAll('img[src^="https://pbs.twimg.com/media/"]')).filter(img=>!inAny(img,skips)).slice(0,4).map(img=>img.src)
+  const name=readName(card,match[1],skips)
+  const body=readBody(card,name,match[1],skips,cardInfo.card?.domain||'')
   const quote=readQuote(quoteEl,match[2])
-  if(!body&&!photos.length&&!quote)continue
+  if(!body&&!photos.length&&!quote&&!cardInfo.card)continue
   const stats=readStats(card)
-  const time=readTime(card,link,quoteEl)
-  const pinned=!!Array.from(card.querySelectorAll('[data-testid="socialContext"],span,div')).find(el=>!inEl(el,quoteEl)&&!el.closest('[data-testid="tweetText"]')&&el.childElementCount===0&&pinnedRe.test((el.innerText||'').trim()))
+  const time=readTime(card,link,skips)
+  const pinned=!!Array.from(card.querySelectorAll('[data-testid="socialContext"],span,div')).find(el=>!inAny(el,skips)&&!el.closest('[data-testid="tweetText"]')&&el.childElementCount===0&&pinnedRe.test((el.innerText||'').trim()))
   const ad=!!card.closest('[data-testid="placementTracking"]')||!!card.querySelector('[data-testid="placementTracking"],[data-testid="promotedIndicator"]')||
-   Array.from(card.querySelectorAll('span')).some(el=>!inEl(el,quoteEl)&&!el.closest('[data-testid="tweetText"],[lang],a,button,[data-testid="User-Name"]')&&/^(広告|プロモーション|Ad|Promoted|Sponsored)$/i.test(el.innerText?.trim()))
+   Array.from(card.querySelectorAll('span')).some(el=>!inAny(el,skips)&&!el.closest('[data-testid="tweetText"],[lang],a,button,[data-testid="User-Name"]')&&/^(広告|プロモーション|Ad|Promoted|Sponsored)$/i.test(el.innerText?.trim()))
   const avatar=readAvatars(card,1)[0]
-  rows.push({ad,pinned,stats,id:match[2],user:match[1],name:name||match[1],text:body.slice(0,30000),time,avatar,photos,quote})
+  rows.push({ad,pinned,stats,id:match[2],user:match[1],name:name||match[1],text:body.slice(0,30000),time,avatar,photos,quote,card:cardInfo.card})
   if(rows.length>=60)break
  }
  return {selected:selected?.innerText.trim()||'',rows,links:links.length,articles:root.querySelectorAll('article,[role="article"]').length}
@@ -388,6 +619,7 @@ export function normalizeNoticeText(raw: string) {
 export const notificationScript = String.raw`(()=>{
  ${statsHelper}
  ${avatarHelper}
+ ${cardHelper}
  const main=document.querySelector('main,[role="main"]')
  if(!main)return {empty:false,items:[]}
  const empty=!!main.querySelector('[data-testid="emptyState"]')
@@ -423,9 +655,13 @@ export const notificationScript = String.raw`(()=>{
    const linkDate=statusLinks.map(a=>(a.innerText||'').trim()).find(t=>dateLine.test(t))||''
    const lineDate=lines.slice(0,5).find(l=>dateLine.test(l))||''
    const time=timeAttr||linkDate||lineDate
+   const cardInfo=findLinkCard(card,statusEntry.a,null)
+   const cardSkips=cardInfo.nodes
    const tweetTextEl=card.querySelector('[data-testid="tweetText"]')
-   const langTexts=Array.from(card.querySelectorAll('[lang]'))
-    .filter(el=>!el.closest('button,[data-testid="User-Name"],[data-testid="UserName"]')&&!el.parentElement?.closest('[lang]'))
+   const validLang=el=>!inAny(el,cardSkips)&&!containsAny(el,cardSkips)&&!el.closest('button,[data-testid="User-Name"],[data-testid="UserName"]')
+   const langEls=Array.from(card.querySelectorAll('[lang]')).filter(validLang)
+   const langTexts=langEls
+    .filter(el=>!langEls.some(other=>other!==el&&other.contains(el)))
     .map(el=>(el.innerText||'').trim())
     .filter(Boolean)
    let body=''
@@ -434,7 +670,7 @@ export const notificationScript = String.raw`(()=>{
    }else if(langTexts.length){
     body=langTexts.join('\n')
    }else{
-    const cleaned=[...lines]
+    const cleaned=stripSkippedLines([...lines],cardSkips)
     while(cleaned.length){
      const head=cleaned[0]
      if(head===name||head.toLowerCase()==='@'+user.toLowerCase()||head==='·'||head==='・'||dateLine.test(head)||/^(返信先[:：]|Replying to)/i.test(head))cleaned.shift()
@@ -448,8 +684,8 @@ export const notificationScript = String.raw`(()=>{
     body=cleaned.join('\n')
    }
    body=body.replace(/\s*(?:さらに表示|Show more)\s*$/i,'').trim()
-   if(body||photos.length){
-    items.push({kind:'post',id,user,name:name||user,text:body.slice(0,30000),time,reply,avatar,photos,stats:readStats(card)})
+   if(body||photos.length||cardInfo.card){
+    items.push({kind:'post',id,user,name:name||user,text:body.slice(0,30000),time,reply,avatar,photos,stats:readStats(card),card:cardInfo.card})
     continue
    }
   }
@@ -466,6 +702,14 @@ export const notificationScript = String.raw`(()=>{
  return {empty,items}
 })()`;
 
+const cardRowSchema = z.object({
+  url: z.string().optional(),
+  title: z.string().optional(),
+  description: z.string().optional(),
+  domain: z.string().optional(),
+  image: z.string().optional(),
+});
+
 const quoteRowSchema = z.object({
   id: z.string().regex(/^\d+$/),
   user: handle,
@@ -474,6 +718,7 @@ const quoteRowSchema = z.object({
   time: z.string(),
   avatar: z.string().optional(),
   photos: z.array(z.string()).max(4),
+  card: cardRowSchema.optional(),
 });
 
 const rowSchema = quoteRowSchema.extend({
@@ -510,6 +755,25 @@ const notificationData = z.object({
     .max(50),
 });
 
+function toCard(raw: z.infer<typeof cardRowSchema> | undefined): LinkCard | undefined {
+  if (!raw) return;
+  const url = raw.url ? safeHttpURL(raw.url) : undefined;
+  if (raw.url && !url) return;
+  const image = raw.image ? mediaURL(raw.image) : undefined;
+  const title = raw.title?.trim() || undefined;
+  const description = raw.description?.trim() || undefined;
+  const domain = raw.domain?.trim() || undefined;
+  if (!url && !title && !image) return;
+  if (!title && !description && !image && !domain) return;
+  return {
+    url,
+    title: title?.slice(0, 300),
+    description: description && description !== title ? description.slice(0, 400) : undefined,
+    domain: domain?.slice(0, 120),
+    image,
+  };
+}
+
 export function visiblePosts(raw: unknown) {
   const page = data.parse(raw);
   const kind = /^(おすすめ|For you)$/i.test(page.selected)
@@ -531,6 +795,7 @@ export function visiblePosts(raw: unknown) {
       const url = mediaURL(v);
       return url ? [{ url }] : [];
     }),
+    card: toCard(q.card),
   });
   const posts: Post[] = page.rows.map((r) => ({
     visibleOnly: true,
@@ -548,6 +813,7 @@ export function visiblePosts(raw: unknown) {
       return url ? [{ url }] : [];
     }),
     quote: r.quote ? toQuote(r.quote) : undefined,
+    card: toCard(r.card),
   }));
   return { kind, posts, links: page.links, articles: page.articles };
 }
@@ -571,6 +837,7 @@ export function visibleNotifications(raw: unknown, now = Date.now()) {
           const url = mediaURL(v);
           return url ? [{ url }] : [];
         }),
+        card: toCard(item.card),
       });
     } else {
       const normalized = normalizeNoticeText(item.text);

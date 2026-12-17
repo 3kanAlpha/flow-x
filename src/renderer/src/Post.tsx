@@ -18,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { key, link, type Post, type Profile, type Source } from "../../shared";
+import { key, type LinkCard, link, type Post, type Profile, type Source } from "../../shared";
 import { formatUrlDisplay, formatUrlTooltip, tokenizeRichText, truncatePostText } from "./richText";
 import { Button } from "./Settings";
 import {
@@ -130,6 +130,52 @@ function UrlLink({
     >
       {children ?? formatUrlDisplay(url, { maxLength })}
     </button>
+  );
+}
+function LinkPreview({ card, fallbackUrl }: { card: LinkCard; fallbackUrl?: string }) {
+  const targetUrl =
+    card.url && !/^https?:\/\/t\.co\//i.test(card.url)
+      ? card.url
+      : fallbackUrl && !/^https?:\/\/t\.co\//i.test(fallbackUrl)
+        ? fallbackUrl
+        : card.url || fallbackUrl;
+  const domain =
+    card.domain ||
+    (() => {
+      if (!targetUrl) return "";
+      try {
+        const host = new URL(targetUrl).hostname.replace(/^www\./i, "");
+        return host.toLowerCase() === "t.co" ? "" : host;
+      } catch {
+        return "";
+      }
+    })();
+  const footer =
+    domain || (targetUrl ? formatUrlDisplay(targetUrl, { maxLength: Number.POSITIVE_INFINITY }) : "");
+  const content = (
+    <>
+      {card.image && (
+        <div className="linkCardMedia">
+          <img src={card.image} alt={card.title || "リンクプレビュー画像"} loading="lazy" />
+        </div>
+      )}
+      <div className="linkCardBody">
+        {card.title && <span className="linkCardTitle">{card.title}</span>}
+        {card.description && <span className="linkCardDesc">{card.description}</span>}
+        {footer && (
+          <span className="linkCardDomain">
+            <ExternalLink />
+            <span className="previewText">{footer}</span>
+          </span>
+        )}
+      </div>
+    </>
+  );
+  if (!targetUrl) return <div className="linkCard linkCardStatic">{content}</div>;
+  return (
+    <UrlLink url={targetUrl} className="linkCard">
+      {content}
+    </UrlLink>
   );
 }
 function RichText({ text, account }: { text: string; account: string }) {
@@ -351,13 +397,17 @@ export function Card({ p, account, quote = false }: { p: Post; account: string; 
               )}
             </div>
           )}
-          {p.link && (
-            <UrlLink url={p.link} className="preview" maxLength={Number.POSITIVE_INFINITY}>
-              <ExternalLink />
-              <span className="previewText">
-                {formatUrlDisplay(p.link, { maxLength: Number.POSITIVE_INFINITY })}
-              </span>
-            </UrlLink>
+          {p.card ? (
+            <LinkPreview card={p.card} fallbackUrl={p.link} />
+          ) : (
+            p.link && (
+              <UrlLink url={p.link} className="preview" maxLength={Number.POSITIVE_INFINITY}>
+                <ExternalLink />
+                <span className="previewText">
+                  {formatUrlDisplay(p.link, { maxLength: Number.POSITIVE_INFINITY })}
+                </span>
+              </UrlLink>
+            )
           )}
           {p.quote && !quote && <Card p={p.quote} quote account={account} />}
           {!quote && p.stats && (

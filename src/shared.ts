@@ -90,6 +90,13 @@ export function defaults(): Config {
     gif: true,
   };
 }
+export type LinkCard = {
+  url?: string;
+  title?: string;
+  description?: string;
+  domain?: string;
+  image?: string;
+};
 export type Post = {
   id: string;
   name: string;
@@ -114,6 +121,7 @@ export type Post = {
   ad?: boolean;
   bio?: string;
   link?: string;
+  card?: LinkCard;
 };
 export type Profile = Pick<Post, "user" | "name" | "avatar" | "verified" | "locked" | "bio"> & {
   banner?: string;

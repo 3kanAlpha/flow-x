@@ -68,6 +68,83 @@ it("画面読み取りからピン留めフラグと引用投稿を構造化す�
     },
   ]);
 });
+it("画面読み取りの外部URL埋め込みカードを検証し不正なURL・画像元を除外する", () => {
+  const { posts } = visiblePosts({
+    selected: "投稿",
+    links: 2,
+    articles: 2,
+    rows: [
+      {
+        id: "301",
+        user: "alice",
+        name: "Alice",
+        text: "修正しました",
+        time: "8月28日",
+        photos: [],
+        card: {
+          url: "https://t.co/github1",
+          title: "Release Pre 0.5.0 (Hotfix) · example/repo",
+          domain: "github.com",
+          image: "https://pbs.twimg.com/card_img/123/a.jpg",
+        },
+      },
+      {
+        id: "302",
+        user: "alice",
+        name: "Alice",
+        text: "不正なカード元を除外",
+        time: "8月28日",
+        photos: [],
+        card: {
+          url: "javascript:alert(1)",
+          title: "危険リンク",
+          image: "https://evil.example/a.jpg",
+        },
+      },
+      {
+        id: "303",
+        user: "alice",
+        name: "Alice",
+        text: "画像元のみ不正",
+        time: "8月28日",
+        photos: [],
+        card: {
+          url: "https://example.org/page",
+          title: "安全なリンク",
+          domain: "example.org",
+          image: "https://evil.example/a.jpg",
+        },
+      },
+    ],
+  });
+  expect(posts).toMatchObject([
+    {
+      id: "301",
+      text: "修正しました",
+      card: {
+        url: "https://t.co/github1",
+        title: "Release Pre 0.5.0 (Hotfix) · example/repo",
+        domain: "github.com",
+        image: "https://pbs.twimg.com/card_img/123/a.jpg",
+      },
+    },
+    {
+      id: "302",
+      text: "不正なカード元を除外",
+      card: undefined,
+    },
+    {
+      id: "303",
+      text: "画像元のみ不正",
+      card: {
+        url: "https://example.org/page",
+        title: "安全なリンク",
+        domain: "example.org",
+        image: undefined,
+      },
+    },
+  ]);
+});
 it("画面上の日時表記をタイムスタンプに変換する", () => {
   const now = new Date(2026, 11, 17, 15, 0, 0).getTime();
   expect(parseDisplayTime("2026-01-01T00:00:00Z", now)).toBe(Date.parse("2026-01-01T00:00:00Z"));
