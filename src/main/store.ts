@@ -1,13 +1,33 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type Config, defaults, type Feed, type Position, schema } from "../shared";
 import { incomplete, merge } from "./posts";
+
+const AVATAR_EXT = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/svg+xml": "svg",
+} as const;
+export type AvatarMime = keyof typeof AVATAR_EXT;
+type AvatarMeta = Record<string, { file: string; mime: AvatarMime; source?: string }>;
+const SAFE_ID = /^[a-zA-Z0-9_-]{1,64}$/;
+const MAX_AVATAR_BYTES = 512 * 1024;
+
 export class Store {
   db: DatabaseSync;
   config: Config;
   constructor(public dir: string) {
-    mkdirSync(join(dir, "data"), { recursive: true });
+    mkdirSync(join(dir, "data", "avatars"), { recursive: true });
     mkdirSync(join(dir, "logs"), { recursive: true });
     this.db = new DatabaseSync(join(dir, "data", "flow.db"));
     this.db.exec(
@@ -76,11 +96,103 @@ export class Store {
     const row = this.db.prepare("SELECT v FROM positions WHERE k=?").get(id);
     return row ? JSON.parse(String(row.v)) : undefined;
   }
+  private avatarDir() {
+    return join(this.dir, "data", "avatars");
+  }
+  private readAvatarMeta(): AvatarMeta {
+    const path = join(this.avatarDir(), "meta.json");
+    if (!existsSync(path)) return {};
+    try {
+      const parsed = JSON.parse(readFileSync(path, "utf8"));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      const out: AvatarMeta = {};
+      for (const [id, raw] of Object.entries(parsed as Record<string, unknown>)) {
+        if (!SAFE_ID.test(id) || !raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+        const entry = raw as Record<string, unknown>;
+        const file = typeof entry.file === "string" ? basename(entry.file) : "";
+        const mime = entry.mime;
+        if (!file || typeof mime !== "string" || !(mime in AVATAR_EXT)) continue;
+        out[id] = {
+          file,
+          mime: mime as AvatarMime,
+          source: typeof entry.source === "string" ? entry.source : undefined,
+        };
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+  private writeAvatarMeta(meta: AvatarMeta) {
+    mkdirSync(this.avatarDir(), { recursive: true });
+    const path = join(this.avatarDir(), "meta.json");
+    writeFileSync(`${path}.tmp`, JSON.stringify(meta, null, 2));
+    renameSync(`${path}.tmp`, path);
+  }
+  avatarSource(id: string): string | undefined {
+    if (!SAFE_ID.test(id)) return;
+    const entry = this.readAvatarMeta()[id];
+    if (!entry) return;
+    const filePath = join(this.avatarDir(), entry.file);
+    return existsSync(filePath) ? entry.source : undefined;
+  }
+  avatarDataUrl(id: string): string | undefined {
+    if (!SAFE_ID.test(id)) return;
+    const entry = this.readAvatarMeta()[id];
+    if (!entry) return;
+    const filePath = join(this.avatarDir(), entry.file);
+    if (!existsSync(filePath)) return;
+    try {
+      const buf = readFileSync(filePath);
+      if (!buf.length || buf.length > MAX_AVATAR_BYTES) return;
+      return `data:${entry.mime};base64,${buf.toString("base64")}`;
+    } catch {
+      return;
+    }
+  }
+  loadAvatars(): Record<string, string> {
+    const avatars: Record<string, string> = {};
+    for (const account of this.config.accounts) {
+      const url = this.avatarDataUrl(account.id);
+      if (url) avatars[account.id] = url;
+    }
+    return avatars;
+  }
+  saveAvatar(id: string, data: Buffer, mime: AvatarMime, source?: string): string {
+    if (!SAFE_ID.test(id) || !data.length || data.length > MAX_AVATAR_BYTES) throw Error();
+    mkdirSync(this.avatarDir(), { recursive: true });
+    const file = `${id}.${AVATAR_EXT[mime]}`;
+    const filePath = join(this.avatarDir(), file);
+    writeFileSync(`${filePath}.tmp`, data);
+    renameSync(`${filePath}.tmp`, filePath);
+    const meta = this.readAvatarMeta();
+    const prev = meta[id]?.file;
+    if (prev && prev !== file) {
+      try {
+        unlinkSync(join(this.avatarDir(), prev));
+      } catch {}
+    }
+    meta[id] = { file, mime, source };
+    this.writeAvatarMeta(meta);
+    return `data:${mime};base64,${data.toString("base64")}`;
+  }
+  removeAvatar(id: string) {
+    if (!SAFE_ID.test(id)) return;
+    const meta = this.readAvatarMeta();
+    const entry = meta[id];
+    if (!entry) return;
+    try {
+      unlinkSync(join(this.avatarDir(), entry.file));
+    } catch {}
+    delete meta[id];
+    this.writeAvatarMeta(meta);
+  }
   remove(id: string) {
     this.db.prepare("DELETE FROM feeds WHERE k LIKE ?").run(`${id}:%`);
     for (const space of this.config.spaces)
       for (const c of space.columns)
         if (c.account === id) this.db.prepare("DELETE FROM positions WHERE k=?").run(c.id);
+    this.removeAvatar(id);
   }
   clear() {
     this.db.exec("DELETE FROM feeds; DELETE FROM positions");

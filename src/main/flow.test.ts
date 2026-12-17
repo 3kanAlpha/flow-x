@@ -1,10 +1,10 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { matcher } from "../renderer/src/state";
 import { blank, defaults, key, type Source, schema } from "../shared";
-import { samples } from "./mock";
+import { mockAvatarSvg, samples } from "./mock";
 import { emptyNotifications, mediaURL, merge, parse, parseProfile } from "./posts";
 import { Store } from "./store";
 
@@ -550,5 +550,42 @@ describe("設定とキャッシュ", () => {
     b.clear();
     expect(b.position("abc")).toBeUndefined();
     b.db.close();
+  });
+  it("アカウントアイコンをローカル保存し、キャッシュ削除では保持・アカウント削除で消去する", () => {
+    const dir = mkdtempSync(join(tmpdir(), "flow-avatar-"));
+    const accountId = crypto.randomUUID();
+    const store = new Store(dir);
+    store.save({
+      ...defaults(),
+      accounts: [{ id: accountId, handle: "alice", color: "#479aff", notify: false }],
+    });
+    const svg = mockAvatarSvg("alice");
+    const svgUrl = store.saveAvatar(accountId, svg, "image/svg+xml", "mock:alice");
+    expect(svgUrl.startsWith("data:image/svg+xml;base64,")).toBe(true);
+    expect(existsSync(join(dir, "data", "avatars", `${accountId}.svg`))).toBe(true);
+
+    // 画像形式が変わって上書きされた場合は旧ファイルを整理する
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const pngUrl = store.saveAvatar(accountId, png, "image/png", "https://pbs.twimg.com/profile_images/1/a.jpg");
+    expect(pngUrl.startsWith("data:image/png;base64,")).toBe(true);
+    expect(existsSync(join(dir, "data", "avatars", `${accountId}.svg`))).toBe(false);
+    expect(existsSync(join(dir, "data", "avatars", `${accountId}.png`))).toBe(true);
+
+    // キャッシュ削除でもアカウントアイコンは残る
+    store.clear();
+    expect(store.avatarDataUrl(accountId)).toBe(pngUrl);
+    expect(store.avatarSource(accountId)).toBe("https://pbs.twimg.com/profile_images/1/a.jpg");
+    store.db.close();
+
+    // 再起動後もオフラインで復元でき、アカウント削除時にファイルごと消える
+    const reopened = new Store(dir);
+    expect(reopened.loadAvatars()).toEqual({ [accountId]: pngUrl });
+    reopened.remove(accountId);
+    expect(reopened.avatarDataUrl(accountId)).toBeUndefined();
+    expect(existsSync(join(dir, "data", "avatars", `${accountId}.png`))).toBe(false);
+    reopened.db.close();
   });
 });

@@ -161,6 +161,8 @@ export type Result = {
   mock?: boolean;
   config?: Config;
   account?: Account;
+  avatar?: string;
+  avatars?: Record<string, string>;
   feed?: Feed;
   position?: Position;
   moreStopped?: boolean;
@@ -170,6 +172,7 @@ export type Result = {
 export type Bridge = {
   run: (action: Action) => Promise<Result>;
   listen: (callback: (key: string, feed: Feed) => void) => () => void;
+  listenAvatar: (callback: (accountId: string, avatar: string) => void) => () => void;
 };
 declare global {
   interface Window {

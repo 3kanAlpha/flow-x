@@ -19,7 +19,7 @@ import { type CSSProperties, type RefObject, useCallback, useEffect, useMemo, us
 import { createRoot } from "react-dom/client";
 import { type Column, effectiveRefreshInterval, key, link, type Position } from "../../shared";
 import { Card, copy, DetailPanel, Menu, Viewer } from "./Post";
-import { Button, Modal } from "./Settings";
+import { AccountFace, Button, Modal } from "./Settings";
 import {
   change,
   columns,
@@ -30,6 +30,7 @@ import {
   load,
   matcher,
   receive,
+  receiveAvatar,
   refreshWorkspace,
   reloginAndRefresh,
   run,
@@ -413,7 +414,7 @@ function Timeline({ col: c, deckRef }: { col: Column; deckRef: RefObject<HTMLDiv
   );
 }
 function App() {
-  const { config: c, mock, message, index, image, loading } = useApp();
+  const { config: c, avatars, mock, message, index, image, loading } = useApp();
   const w = workspace(c);
   const deckRef = useRef<HTMLDivElement>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
@@ -476,16 +477,17 @@ function App() {
         <Button title="アカウント" click={() => modal("アカウント")}>
           <UsersRound />
         </Button>
-        <div className="grow overflow-y-auto">
+        <div className="grow overflow-y-auto railAccounts">
           {c.accounts.map((a) => (
             <button
               key={a.id}
               title={`@${a.handle}`}
+              aria-label={`@${a.handle}`}
               className="badge"
               style={{ borderColor: a.color }}
               onClick={() => detail({ account: a.id, user: a.handle })}
             >
-              {a.handle.slice(0, 2)}
+              <AccountFace handle={a.handle} avatar={avatars[a.id]} />
             </button>
           ))}
         </div>
@@ -580,10 +582,11 @@ function App() {
   );
 }
 async function start() {
-  const { mock, config } = await run({ type: "init" });
+  const { mock, config, avatars } = await run({ type: "init" });
   if (!config || mock === undefined) throw Error();
-  set({ mock, config });
+  set({ mock, config, avatars: avatars ?? {} });
   window.flow.listen(receive);
+  window.flow.listenAvatar(receiveAvatar);
   createRoot(document.getElementById("root") as HTMLElement).render(<App />);
 }
 start().catch(() => {

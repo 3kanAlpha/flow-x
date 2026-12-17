@@ -26,7 +26,8 @@ import {
   schema,
   source,
 } from "../shared";
-import { samples } from "./mock";
+import { avatarKey, avatarURL, preferredAvatarURLs } from "./identity";
+import { mockAvatarSvg, samples } from "./mock";
 import { type MergeStrategy, mediaURL, merge } from "./posts";
 import { Store } from "./store";
 import { closeAccount, closeHidden, destroyAll, fetchFeed, login, observe, partition, windows } from "./x";
@@ -46,11 +47,48 @@ let store: Store,
   tray: Tray,
   quitting = false;
 const accounts = new Map<string, Account>();
+const inFlightAvatars = new Map<string, string>();
+async function syncAccountAvatar(accountId: string, rawUrl?: string): Promise<string | undefined> {
+  if (!accounts.has(accountId)) return;
+  const safe = avatarURL(rawUrl);
+  if (!safe) return;
+  const sourceKey = avatarKey(safe);
+  if (!sourceKey) return;
+  if (store.avatarSource(accountId) === sourceKey) return store.avatarDataUrl(accountId);
+  if (inFlightAvatars.get(accountId) === sourceKey) return;
+  inFlightAvatars.set(accountId, sourceKey);
+  try {
+    for (const candidate of preferredAvatarURLs(safe)) {
+      const res = await net.fetch(candidate, { redirect: "error" }).catch(() => undefined);
+      if (!res?.ok) continue;
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (!buf.length || buf.length > 2_000_000) continue;
+      const image = nativeImage.createFromBuffer(buf);
+      if (image.isEmpty()) continue;
+      const size = image.getSize();
+      const resized =
+        size.width > 128 || size.height > 128
+          ? image.resize(
+              size.width >= size.height ? { width: 128, quality: "better" } : { height: 128, quality: "better" },
+            )
+          : image;
+      const png = resized.toPNG();
+      if (!png.length || !accounts.has(accountId)) return;
+      const dataUrl = store.saveAvatar(accountId, png, "image/png", sourceKey);
+      if (main && !main.isDestroyed()) main.webContents.send("avatar", accountId, dataUrl);
+      return dataUrl;
+    }
+  } catch {
+    // アイコン取得失敗時は既存のローカル画像または先頭2文字表示を維持する。
+  } finally {
+    if (inFlightAvatars.get(accountId) === sourceKey) inFlightAvatars.delete(accountId);
+  }
+}
 async function run(a: Action): Promise<Result> {
   const config = store.config;
   switch (a.type) {
     case "init":
-      return { mock, config };
+      return { mock, config, avatars: store.loadAvatars() };
     case "save": {
       const next = schema.parse(a.config);
       next.accounts = next.accounts.map((entry) => {
@@ -68,12 +106,13 @@ async function run(a: Action): Promise<Result> {
       const old = accounts.get(id);
       if (a.id && !old) throw Error();
       if (windows.has(id)) return { error: "開いているX画面を閉じてください。" };
-      const handle = mock
-        ? (old?.handle ?? `demo_${id.slice(0, 5)}`)
+      const logged = mock
+        ? { handle: old?.handle ?? `demo_${id.slice(0, 5)}`, avatar: undefined }
         : await login(id, old?.handle).catch(async (err) => {
             if (!old) await partition(id).clearStorageData();
             throw err;
           });
+      const handle = logged.handle;
       const account = old ?? { id, handle, color: "#479aff", notify: false };
       if (!old) {
         if ([...accounts.values()].some((a) => a.handle.toLowerCase() === handle.toLowerCase())) {
@@ -83,13 +122,24 @@ async function run(a: Action): Promise<Result> {
         store.save({ ...store.config, accounts: [...store.config.accounts, account] });
       }
       accounts.set(id, account);
+      let avatar: string | undefined;
+      if (mock) {
+        avatar = store.saveAvatar(id, mockAvatarSvg(handle), "image/svg+xml", `mock:${handle}`);
+        if (main && !main.isDestroyed()) main.webContents.send("avatar", id, avatar);
+      } else if (logged.avatar) {
+        avatar = await Promise.race([
+          syncAccountAvatar(id, logged.avatar),
+          new Promise<undefined>((r) => setTimeout(() => r(undefined), 2500)),
+        ]);
+      }
       if (!app.isPackaged) console.info("Flow: account ready");
-      return { account };
+      return { account, avatar: avatar ?? store.avatarDataUrl(id) };
     }
     case "remove": {
       const id = z.uuid().parse(a.id);
       if (!accounts.has(id)) throw Error();
       closeAccount(id);
+      inFlightAvatars.delete(id);
       if (!mock) {
         const ses = partition(id);
         await ses.clearStorageData();
@@ -133,6 +183,9 @@ async function run(a: Action): Promise<Result> {
         store.put(k, next);
         if (!app.isPackaged) console.info("Flow: posts", posts.length, "error", !!error);
         if (!main.isDestroyed()) main.webContents.send("feed", k, next);
+        if (!error && !mock && profile?.avatar && profile.user.toLowerCase() === account?.handle.toLowerCase()) {
+          void syncAccountAvatar(s.account, profile.avatar);
+        }
         if (
           !error &&
           !meta?.keepUpdated &&
@@ -173,7 +226,12 @@ async function run(a: Action): Promise<Result> {
           windows.get(s.account)?.focus();
           return { error: "このアカウントのX画面を閉じてから再試行してください。" };
         }
-        await observe(s, account.handle, (posts, error, profile) => receive(posts, error, profile));
+        await observe(
+          s,
+          account.handle,
+          (posts, error, profile) => receive(posts, error, profile),
+          (avatarUrl) => void syncAccountAvatar(s.account, avatarUrl),
+        );
         return { feed: store.get(k) };
       }
       if (a.type === "read") return { feed };
@@ -182,6 +240,7 @@ async function run(a: Action): Promise<Result> {
         manual: a.manual,
         auto: a.auto,
       });
+      if (res.accountAvatar) void syncAccountAvatar(s.account, res.accountAvatar);
       if (res.skipped) return { feed: store.get(k), skipped: true };
       receive(res.posts, res.error, res.profile, {
         errorCode: res.errorCode,

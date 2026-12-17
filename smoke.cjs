@@ -32,7 +32,9 @@ async function main() {
     await click("アカウントを追加");
     await click("アカウントを追加");
     await p.locator("fieldset").waitFor();
+    await p.locator("fieldset .accountAvatar img").first().waitFor();
     await click("閉じる");
+    await p.locator(".badge img").first().waitFor();
     await click("追加メニュー");
     await click("追加");
     await p.locator(".column article").first().waitFor();
@@ -74,6 +76,7 @@ async function main() {
     await p.locator(".column article").first().waitFor();
     assert.equal(await p.locator(".column").count(), 2);
     assert.equal(await p.locator(".badge").count(), 2);
+    assert.equal(await p.locator(".badge img").count(), 2);
     assert.equal(
       await p
         .locator(".column")

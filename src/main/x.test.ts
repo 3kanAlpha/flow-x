@@ -192,7 +192,10 @@ vi.mock("electron", () => ({
             ? "alice"
             : this.url.split("/").pop();
         return code === readIdentity
-          ? { link: `https://x.com/${user}` }
+          ? {
+              link: `https://x.com/${user}`,
+              avatarUrl: `https://pbs.twimg.com/profile_images/1/${user}_normal.jpg`,
+            }
           : {
               selected: user === "alice" ? "投稿" : "Posts",
               links: 1,
@@ -235,7 +238,8 @@ it("プロフィールのみ届いた場合と応答がない場合の両方で�
 
 it("x-webのOPTIONSプリフライトを除外し、続く本応答から投稿を取得する", async () => {
   const receive = vi.fn();
-  await observe({ account: "xweb", kind: "フォロー中", user: "" }, "alice", receive);
+  const onAvatar = vi.fn();
+  await observe({ account: "xweb", kind: "フォロー中", user: "" }, "alice", receive, onAvatar);
   const network = windows.get("xweb")?.webContents.debugger;
   const url = "https://api.x.com/graphql/hash/HomeLatestTimelineQuery";
   network?.emit("message", {}, "Network.requestWillBeSent", {
@@ -270,6 +274,7 @@ it("x-webのOPTIONSプリフライトを除外し、続く本応答から投稿�
     undefined,
     undefined,
   );
+  expect(onAvatar).toHaveBeenCalledWith("https://pbs.twimg.com/profile_images/1/alice_normal.jpg");
 });
 
 it("x-webの通知でカーソルのみ返った場合、表示中の通知を補い空のメンションも正常完了する", async () => {
@@ -361,6 +366,7 @@ it("非表示ウィンドウで自動タブ切替・保持再利用・無限ス�
   const first = await refreshPromise;
   expect(first.error).toBeUndefined();
   expect(first.posts).toMatchObject([{ id: "99", text: "x-web投稿" }]);
+  expect(first.accountAvatar).toBe("https://pbs.twimg.com/profile_images/1/alice_normal.jpg");
   expect(pool.get("auto1:フォロー中::")?.ready).toBe(true);
 
   // 保持済みウィンドウのまま下端スクロールで続きを取得する。

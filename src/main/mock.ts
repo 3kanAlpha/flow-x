@@ -1,5 +1,33 @@
 import type { Post, Source } from "../shared";
 
+const palettes = [
+  ["#3b82f6", "#1d4ed8", "#bfdbfe"],
+  ["#10b981", "#047857", "#a7f3d0"],
+  ["#f59e0b", "#b45309", "#fde68a"],
+  ["#ec4899", "#be185d", "#fbcfe8"],
+  ["#8b5cf6", "#6d28d9", "#ddd6fe"],
+  ["#06b6d4", "#0e7490", "#a5f3fc"],
+] as const;
+
+// デモ環境でアカウントごとの見た目とリング枠を検証するためのサンプルアイコンを生成する。
+export function mockAvatarSvg(handle: string): Buffer {
+  let hash = 0;
+  for (let i = 0; i < handle.length; i++) hash = (hash * 31 + handle.charCodeAt(i)) >>> 0;
+  const [c1, c2, c3] = palettes[hash % palettes.length];
+  const shift = (hash % 17) - 8;
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">` +
+    `<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">` +
+    `<stop offset="0%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/>` +
+    `</linearGradient></defs>` +
+    `<rect width="96" height="96" fill="url(#bg)"/>` +
+    `<circle cx="${48 + shift}" cy="26" r="14" fill="${c3}" opacity="0.35"/>` +
+    `<circle cx="48" cy="36" r="16" fill="#ffffff" opacity="0.92"/>` +
+    `<path d="M18 92c4-20 18-30 30-30s26 10 30 30z" fill="#ffffff" opacity="0.92"/>` +
+    `</svg>`;
+  return Buffer.from(svg, "utf8");
+}
+
 const names = ["空と散歩", "桜井 葵", "朝の珈琲", "東京の記録", "野原研究室"];
 const users = ["sky_walk", "aoi", "coffee", "city", "note_lab"];
 const bodies = [

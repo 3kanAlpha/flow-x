@@ -18,6 +18,7 @@ import {
 export type Detail = { account: string; post?: Post; user?: string };
 type State = {
   config: Config;
+  avatars: Record<string, string>;
   mock: boolean;
   feeds: Record<string, Feed>;
   loading: Record<string, "refresh" | "more">;
@@ -33,6 +34,7 @@ type State = {
 };
 export const useApp = create<State>(() => ({
   config: defaults(),
+  avatars: {},
   mock: false,
   feeds: {},
   loading: {},
@@ -84,6 +86,10 @@ export function receive(k: string, feed: Feed) {
   set((s) => ({ feeds: { ...s.feeds, [k]: feed } }));
   const accountId = k.split(":")[0];
   if (accountId) autoScheduler.recordFeedPush(k, accountId, feed);
+}
+export function receiveAvatar(accountId: string, avatar: string) {
+  if (!get().config.accounts.some((a) => a.id === accountId)) return;
+  set((s) => ({ avatars: { ...s.avatars, [accountId]: avatar } }));
 }
 
 const pending = new Set<string>();
@@ -212,6 +218,7 @@ export async function inspectSource(s: Source) {
 export async function reloginAndRefresh(accountId: string, s: Source) {
   const result = await run({ type: "login", id: accountId });
   if (!result.error) {
+    if (result.avatar) receiveAvatar(accountId, result.avatar);
     clearAutoFetch(accountId);
     await load(s, "refresh");
   }

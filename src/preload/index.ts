@@ -10,5 +10,12 @@ const bridge: Bridge = {
       ipcRenderer.removeListener("feed", listener);
     };
   },
+  listenAvatar: (callback) => {
+    const listener = (_: unknown, accountId: string, avatar: string) => callback(accountId, avatar);
+    ipcRenderer.on("avatar", listener);
+    return () => {
+      ipcRenderer.removeListener("avatar", listener);
+    };
+  },
 };
 contextBridge.exposeInMainWorld("flow", bridge);

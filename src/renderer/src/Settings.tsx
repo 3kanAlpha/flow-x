@@ -1,6 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowDown, ArrowUp, Plus, Trash2, UserRound, X } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { type Account, blank, type Column, type Config, handle, kinds } from "../../shared";
 import {
   change,
@@ -15,6 +15,21 @@ import {
   useApp,
   workspace,
 } from "./state";
+export function AccountFace({ handle: accountHandle, avatar }: { handle: string; avatar?: string }) {
+  const [broken, setBroken] = useState(false);
+  useEffect(() => {
+    setBroken(false);
+  }, [avatar]);
+  return (
+    <span className="accountFace">
+      {avatar && !broken ? (
+        <img src={avatar} alt="" draggable={false} onError={() => setBroken(true)} />
+      ) : (
+        accountHandle.slice(0, 2)
+      )}
+    </span>
+  );
+}
 export function Button({
   title,
   children,
@@ -277,18 +292,24 @@ function Editor({ col }: { col?: Column }) {
 function Accounts() {
   const {
     config: { accounts },
+    avatars,
     mock,
   } = useApp();
   const [busy, wait] = useState(false);
   async function login(id?: string) {
     wait(true);
     try {
-      const { account, error } = await run({ type: "login", id });
+      const { account, avatar, error } = await run({ type: "login", id });
       if (!error && id) clearAutoFetch(id);
       if (account && !id) {
-        const config = get().config;
-        set({ config: { ...config, accounts: [...config.accounts, account] } });
+        const state = get();
+        set({
+          config: { ...state.config, accounts: [...state.config.accounts, account] },
+          avatars: avatar ? { ...state.avatars, [account.id]: avatar } : state.avatars,
+        });
         toast("アカウントを追加しました。");
+      } else if (avatar && id) {
+        set((s) => ({ avatars: { ...s.avatars, [id]: avatar } }));
       }
     } finally {
       wait(false);
@@ -314,13 +335,16 @@ function Accounts() {
         return (
           <fieldset key={a.id}>
             <div className="flex items-center gap-2">
+              <span className="accountAvatar" style={{ borderColor: a.color }} aria-hidden="true">
+                <AccountFace handle={a.handle} avatar={avatars[a.id]} />
+              </span>
               <input
                 aria-label="識別カラー"
                 type="color"
                 value={a.color}
                 onChange={(e) => patch({ color: e.target.value })}
               />
-              <b className="grow">@{a.handle}</b>
+              <b className="grow truncate">@{a.handle}</b>
               <Button title="上へ" click={() => move(-1)}>
                 <ArrowUp />
               </Button>
@@ -335,6 +359,9 @@ function Accounts() {
                     clearAutoFetch(a.id);
                     save({ accounts: accounts.filter((x) => x.id !== a.id) });
                     set({
+                      avatars: Object.fromEntries(
+                        Object.entries(get().avatars).filter(([k]) => k !== a.id),
+                      ),
                       feeds: Object.fromEntries(
                         Object.entries(get().feeds).filter(([k]) => !k.startsWith(`${a.id}:`)),
                       ),

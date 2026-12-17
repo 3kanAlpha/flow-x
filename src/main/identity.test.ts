@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { confirmationCandidate, resolveIdentity } from "./identity";
+import { avatarKey, avatarURL, confirmationCandidate, preferredAvatarURLs, resolveAvatar, resolveIdentity } from "./identity";
 
 describe("ログインしたアカウントの識別", () => {
   it.each(["/second", "https://x.com/second?lang=ja", "/second/#profile"])(
@@ -28,5 +28,22 @@ describe("ログインしたアカウントの識別", () => {
     for (const link of ["https://example.com/other", "/i/user/12", "/home", "/login", "/user/status/123"])
       expect(resolveIdentity({ link })).toBeUndefined();
     expect(resolveIdentity({ text: "@this_name_is_too_long" })).toBeUndefined();
+  });
+  it("アカウントのアイコンURLを検証しサイズ違いを同一視する", () => {
+    const normal = "https://pbs.twimg.com/profile_images/123/abc_normal.jpg";
+    const bigger = "https://pbs.twimg.com/profile_images/123/abc_400x400.jpg";
+    const changed = "https://pbs.twimg.com/profile_images/456/xyz_normal.jpg";
+    const fallback = "https://abs.twimg.com/sticky/default_profile_images/default_profile_normal.png";
+    expect(resolveAvatar({ avatarUrl: normal })).toBe(normal);
+    expect(avatarURL(fallback)).toBe(fallback);
+    expect(avatarURL("https://pbs.twimg.com/media/123.jpg")).toBeUndefined();
+    expect(avatarURL("https://example.com/profile_images/123/a.jpg")).toBeUndefined();
+    expect(avatarURL("http://pbs.twimg.com/profile_images/123/a.jpg")).toBeUndefined();
+    expect(avatarKey(normal)).toBe(avatarKey(bigger));
+    expect(avatarKey(normal)).not.toBe(avatarKey(changed));
+    expect(preferredAvatarURLs(normal)).toEqual([
+      "https://pbs.twimg.com/profile_images/123/abc_200x200.jpg",
+      normal,
+    ]);
   });
 });

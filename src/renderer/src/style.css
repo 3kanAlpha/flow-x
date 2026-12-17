@@ -137,8 +137,7 @@ article svg {
 .chosen {
   color: var(--blue);
 }
-.plus,
-.badge {
+.plus {
   width: 38px;
   height: 38px;
 }
@@ -168,17 +167,69 @@ nav {
   height: 29px;
   margin-bottom: 12px;
 }
-.badge,
 .avatar {
   background: color-mix(in srgb, var(--blue) 18%, var(--nav));
   border-radius: 50%;
   overflow: hidden;
   font-weight: bold;
 }
-.badge {
+.railAccounts {
+  width: 100%;
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 2px 0;
+}
+.badge,
+.accountAvatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  padding: 2px;
   border: 2px solid;
+  border-radius: 50%;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.badge {
+  width: 42px;
+  height: 42px;
+  background: var(--nav);
   margin-bottom: 12px;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.badge:hover {
+  background: var(--nav);
+  transform: scale(1.04);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg) 14%, transparent);
+}
+.accountAvatar {
+  width: 36px;
+  height: 36px;
+  background: var(--panel);
+}
+.accountFace {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--blue) 18%, var(--nav));
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+}
+.accountAvatar .accountFace {
+  font-size: 11px;
+}
+.accountFace img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 .top,
 header,

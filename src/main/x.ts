@@ -1,6 +1,6 @@
 import { BrowserWindow, dialog, Menu, session } from "electron";
 import { type FeedErrorCode, key, type Post, type Profile, type Source } from "../shared";
-import { confirmationCandidate, readIdentity, resolveIdentity } from "./identity";
+import { confirmationCandidate, readIdentity, resolveAvatar, resolveIdentity } from "./identity";
 import { emptyNotifications, parse, parseProfile } from "./posts";
 import { notificationScript, visibleNotifications, visiblePosts, visibleScript } from "./visible";
 
@@ -134,13 +134,13 @@ function windowFor(id: string, hidden = false) {
   return win;
 }
 
-async function identity(win: BrowserWindow) {
+async function identityInfo(win: BrowserWindow): Promise<{ handle?: string; avatar?: string }> {
   const wc = win.webContents;
-  if (!wc.getURL().startsWith("https://x.com/")) return;
+  if (!wc.getURL().startsWith("https://x.com/")) return {};
   // X側のスクリプトと切り離し、認証フォームには触れずナビゲーションだけを読む。
   const hints = await wc.executeJavaScriptInIsolatedWorld(1001, [{ code: readIdentity }]);
-  if (win.isDestroyed() || !wc.getURL().startsWith("https://x.com/")) return;
-  return hints ? resolveIdentity(hints) : undefined;
+  if (win.isDestroyed() || !wc.getURL().startsWith("https://x.com/")) return {};
+  return hints ? { handle: resolveIdentity(hints), avatar: resolveAvatar(hints) } : {};
 }
 
 const pageInspectScript = (targetTab: string) => String.raw`(()=>{
@@ -197,14 +197,14 @@ export function login(id: string, expected?: string) {
     profileTitle = title;
   });
   win.setTitle("Flow ｜ Xにログインしてください");
-  return new Promise<string>((resolve, reject) => {
+  return new Promise<{ handle: string; avatar?: string }>((resolve, reject) => {
     let done = false,
       checking = false,
       closing = false;
     const timer = setInterval(check, 750);
     let declined = "";
     let onHome = false;
-    function finish(value?: string, error = "ログインを中止しました。") {
+    function finish(value?: { handle: string; avatar?: string }, error = "ログインを中止しました。") {
       if (done) return;
       done = true;
       clearInterval(timer);
@@ -219,10 +219,12 @@ export function login(id: string, expected?: string) {
       if (done || checking) return;
       checking = true;
       try {
-        let value = await Promise.race([
-          identity(win),
-          new Promise<undefined>((r) => setTimeout(() => r(undefined), 2000)),
-        ]).catch(() => undefined);
+        const info = await Promise.race([
+          identityInfo(win),
+          new Promise<{ handle?: string; avatar?: string }>((r) => setTimeout(() => r({}), 2000)),
+        ]).catch(() => ({}) as { handle?: string; avatar?: string });
+        let value = info.handle;
+        let detectedAvatar = info.handle ? info.avatar : undefined;
         if (done || win.isDestroyed()) return;
         const page = URL.parse(wc.getURL());
         if (page?.origin === "https://x.com" && /^\/home\/?$/.test(page.pathname)) onHome = true;
@@ -245,8 +247,10 @@ export function login(id: string, expected?: string) {
               finish();
               return;
             }
-            if (result.response === 0 && wc.getURL() === url) value = candidate;
-            else {
+            if (result.response === 0 && wc.getURL() === url) {
+              value = candidate;
+              detectedAvatar = info.avatar;
+            } else {
               declined = candidate;
               closing = false;
               return;
@@ -256,7 +260,7 @@ export function login(id: string, expected?: string) {
         if (value) {
           if (expected && expected.toLowerCase() !== value.toLowerCase())
             finish(undefined, "登録済みのアカウントでログインしてください。");
-          else finish(value);
+          else finish({ handle: value, avatar: detectedAvatar });
           return;
         }
         const url = URL.parse(wc.getURL());
@@ -775,18 +779,26 @@ async function scrollNaturally(win: BrowserWindow) {
   return { beforeY: before.scrollY, afterY: after.scrollY, beforeH: before.scrollHeight, afterH: after.scrollHeight };
 }
 
-async function verifyAccount(win: BrowserWindow, expected: string): Promise<"ok" | "mismatch" | "unknown"> {
+async function verifyAccount(
+  win: BrowserWindow,
+  expected: string,
+): Promise<{ status: "ok" | "mismatch" | "unknown"; avatar?: string }> {
   for (let i = 0; i < 4 && !win.isDestroyed(); i++) {
-    const user = await identity(win).catch(() => undefined);
-    if (user) return user.toLowerCase() === expected.toLowerCase() ? "ok" : "mismatch";
+    const info = await identityInfo(win).catch(() => ({}) as { handle?: string; avatar?: string });
+    if (info.handle) {
+      return info.handle.toLowerCase() === expected.toLowerCase()
+        ? { status: "ok", avatar: info.avatar }
+        : { status: "mismatch" };
+    }
     await sleep(300);
   }
-  return "unknown";
+  return { status: "unknown" };
 }
 
 export type FetchResult = {
   posts: Post[];
   profile?: Profile;
+  accountAvatar?: string;
   error?: string;
   errorCode?: FeedErrorCode;
   retryAt?: number;
@@ -978,7 +990,7 @@ async function loadPage(entry: PoolEntry, expected: string): Promise<FetchResult
     }
 
     const accountCheck = await verifyAccount(entry.win, expected);
-    if (accountCheck === "mismatch") {
+    if (accountCheck.status === "mismatch") {
       entry.ready = false;
       return {
         posts: [],
@@ -987,9 +999,21 @@ async function loadPage(entry: PoolEntry, expected: string): Promise<FetchResult
       };
     }
 
+    const ownLower = expected.toLowerCase();
+    const accountAvatar =
+      accountCheck.avatar ??
+      (collector.profile && collector.profile.user.toLowerCase() === ownLower
+        ? collector.profile.avatar
+        : undefined) ??
+      collector.posts.find((p) => !p.noticeOnly && p.user.toLowerCase() === ownLower && p.avatar)?.avatar;
+
     entry.ready = true;
     cooldowns.delete(entry.account);
-    return { posts: collector.posts, profile: collector.profile };
+    return {
+      posts: collector.posts,
+      profile: collector.profile,
+      ...(accountAvatar ? { accountAvatar } : {}),
+    };
   } finally {
     entry.collector = undefined;
     entry.onLoadDone = undefined;
@@ -1182,6 +1206,7 @@ export async function observe(
   s: Source,
   expected: string,
   receive: (posts: Post[], error?: string, profile?: Profile) => void,
+  onAvatar?: (url: string) => void,
 ) {
   const existingPool = pool.get(key(s));
   if (existingPool) destroyEntry(existingPool);
@@ -1236,7 +1261,8 @@ export async function observe(
           );
         return;
       }
-      const user = await identity(win);
+      const info = await identityInfo(win);
+      const user = info.handle;
       if (closed || (!manual && received)) return;
       if (user && user.toLowerCase() !== expected.toLowerCase()) {
         fail("[ACCOUNT] 登録したアカウントと一致しません。");
@@ -1259,6 +1285,10 @@ export async function observe(
       received = true;
       diagnostic = "";
       cooldowns.delete(s.account);
+      const ownLower = expected.toLowerCase();
+      const detectedAvatar =
+        info.avatar ?? page.posts.find((p) => !p.noticeOnly && p.user.toLowerCase() === ownLower && p.avatar)?.avatar;
+      if (detectedAvatar) onAvatar?.(detectedAvatar);
       title(`表示中の${page.posts.length}件を取得しました。Ctrl+Enter で追加の取り込みができます`);
       receive(page.posts);
     } catch {
@@ -1405,7 +1435,8 @@ export async function observe(
       }
       stage = "ACCOUNT";
       for (let i = 0; i < 16 && !closed; i++) {
-        let user = await identity(win).catch(() => undefined);
+        const info = await identityInfo(win).catch(() => ({}) as { handle?: string; avatar?: string });
+        let user = info.handle;
         if (!user && !closed && i >= 5 && onTarget(s, wc.getURL())) {
           confirmed ??= dialog
             .showMessageBox(win, {
@@ -1430,6 +1461,12 @@ export async function observe(
             fail("[ACCOUNT] 登録したアカウントと一致しません。");
             return;
           }
+          const ownLower = expected.toLowerCase();
+          const detectedAvatar =
+            info.avatar ??
+            (profile && profile.user.toLowerCase() === ownLower ? profile.avatar : undefined) ??
+            posts.find((p) => !p.noticeOnly && p.user.toLowerCase() === ownLower && p.avatar)?.avatar;
+          if (detectedAvatar) onAvatar?.(detectedAvatar);
           received ||= !profilePage || !!posts.length;
           if (profile && diagnostic) {
             receive([], diagnostic, profile);

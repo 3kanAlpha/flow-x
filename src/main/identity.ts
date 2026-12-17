@@ -9,16 +9,75 @@ export const readIdentity = `(() => {
  const edit = document.querySelector('main [data-testid="editProfileButton"],main a[href="/settings/profile"]')
  const accountNav=Array.from(document.querySelectorAll('header nav a[href],nav a[href],[role="navigation"] a[href]')).find(a=>!a.closest('main,[role="main"]')&&/^(Profile|プロフィール)$/i.test((a.getAttribute("aria-label")||a.innerText||"").trim()))
  const switcher=button||document.querySelector('header [aria-label="Account menu"],header [aria-label="アカウントメニュー"]')
+ const profileImgRe=/https:\\/\\/(?:pbs\\.twimg\\.com\\/(?:profile_images|default_profile_images)|abs\\.twimg\\.com\\/sticky\\/default_profile_images)\\/[^\\s"')]+/
+ const readImg=(root)=>{
+  if(!root)return
+  for(const img of root.querySelectorAll('img[src]')){
+   if(profileImgRe.test(img.src))return img.src
+  }
+  for(const el of root.querySelectorAll('[style*="profile_images"]')){
+   const m=(el.getAttribute('style')||'').match(profileImgRe)
+   if(m)return m[0]
+  }
+ }
+ const headerAvatar=Array.from(document.querySelectorAll('header button img[src],[role="banner"] button img[src],header [role="button"] img[src],[role="banner"] [role="button"] img[src],header img[src],[role="banner"] img[src]'))
+  .find(img=>!img.closest('main,[role="main"],[data-testid="sidebarColumn"]')&&profileImgRe.test(img.src))?.src
+ const ownProfile=edit && document.querySelector('main [data-testid="UserName"]')
+ const ownAvatar=ownProfile ? readImg(document.querySelector('main a[href$="/photo"]') || document.querySelector('main [data-testid^="UserAvatar-Container-"]')) : undefined
  return {
   link: profile?.href || accountNav?.href,
   text:switcher?.innerText,
   label:switcher?.getAttribute("aria-label"),
   alt:switcher?.querySelector('img[alt]')?.getAttribute("alt"),
   avatar:switcher?.querySelector('[data-testid^="UserAvatar-Container-"]')?.getAttribute('data-testid'),
-  own:edit && document.querySelector('main [data-testid="UserName"]') ? location.href : undefined
+  avatarUrl:readImg(switcher)||headerAvatar||ownAvatar,
+  own:ownProfile ? location.href : undefined
  }
 })()`;
-type IdentityHints = { link?: string; text?: string; label?: string; alt?: string; avatar?: string; own?: string };
+type IdentityHints = {
+  link?: string;
+  text?: string;
+  label?: string;
+  alt?: string;
+  avatar?: string;
+  avatarUrl?: string;
+  own?: string;
+};
+export function avatarURL(input: unknown): string | undefined {
+  if (typeof input !== "string") return;
+  try {
+    const url = new URL(input);
+    if (url.protocol !== "https:" || url.username || url.password) return;
+    if (
+      url.host === "pbs.twimg.com" &&
+      (url.pathname.startsWith("/profile_images/") || url.pathname.startsWith("/default_profile_images/"))
+    )
+      return url.href;
+    if (url.host === "abs.twimg.com" && url.pathname.startsWith("/sticky/default_profile_images/"))
+      return url.href;
+  } catch {}
+}
+export function avatarKey(input: string): string {
+  const safe = avatarURL(input);
+  if (!safe) return "";
+  const url = new URL(safe);
+  url.search = "";
+  url.hash = "";
+  url.pathname = url.pathname.replace(/_(?:normal|bigger|mini|\d+x\d+)(?=\.[a-z0-9]+$)/i, "");
+  return url.href;
+}
+export function preferredAvatarURLs(input: string): string[] {
+  const safe = avatarURL(input);
+  if (!safe) return [];
+  const urls: string[] = [];
+  const upgraded = safe.replace(/_(?:normal|mini)(?=\.[a-z0-9]+(?:$|\?))/i, "_200x200");
+  if (upgraded !== safe) urls.push(upgraded);
+  urls.push(safe);
+  return urls;
+}
+export function resolveAvatar(hints: IdentityHints): string | undefined {
+  return avatarURL(hints.avatarUrl);
+}
 export function profileHandle(link?: string) {
   if (!link) return;
   const url = URL.parse(link, "https://x.com/");
