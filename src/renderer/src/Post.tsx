@@ -307,6 +307,96 @@ export function Card({ p, account, quote = false }: { p: Post; account: string; 
     );
   }
   const profile = () => detail({ account, user: p.user, post: p });
+  const avatarButton = (
+    <button
+      className={quote ? "avatar quoteAvatar" : "avatar"}
+      onClick={(e) => {
+        e.stopPropagation();
+        profile();
+      }}
+    >
+      {p.avatar ? <img alt="" src={p.avatar} /> : p.name[0]}
+    </button>
+  );
+  const header = (
+    <div className={quote ? "quoteHeader" : "flex items-center gap-1"}>
+      {quote && avatarButton}
+      <button
+        className="author"
+        onClick={(e) => {
+          e.stopPropagation();
+          profile();
+        }}
+      >
+        {p.name}
+      </button>
+      {p.verified && <BadgeCheck className="blue" />}
+      {p.locked && <LockKeyhole />}
+      <span className="truncate muted">@{p.user}</span>
+      {p.time > 0 && <time title={new Date(p.time).toLocaleString()}>{relative(p.time)}</time>}
+    </div>
+  );
+  const content = (
+    <>
+      {p.reply && (
+        <small className="replyLine">
+          返信先{" "}
+          <button
+            className="inlineLink"
+            onClick={(e) => {
+              e.stopPropagation();
+              detail({ account, user: p.reply });
+            }}
+          >
+            @{p.reply}
+          </button>
+        </small>
+      )}
+      <Body p={p} account={account} />
+      {p.media.length > 0 && (
+        <div className={`media ${p.media.length > 1 ? "multi" : ""}`}>
+          {p.media.map((m, i) =>
+            m.video ? (
+              <Video key={m.url} media={m} />
+            ) : (
+              <button
+                key={m.url}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  set({ image: { index: i, images: p.media.map((x) => x.url) } });
+                }}
+              >
+                <img src={m.url} alt="投稿画像" loading="lazy" />
+              </button>
+            ),
+          )}
+        </div>
+      )}
+      {p.card ? (
+        <LinkPreview card={p.card} fallbackUrl={p.link} />
+      ) : (
+        p.link && (
+          <UrlLink url={p.link} className="preview" maxLength={Number.POSITIVE_INFINITY}>
+            <ExternalLink />
+            <span className="previewText">
+              {formatUrlDisplay(p.link, { maxLength: Number.POSITIVE_INFINITY })}
+            </span>
+          </UrlLink>
+        )
+      )}
+      {p.quote && !quote && <Card p={p.quote} quote account={account} />}
+      {!quote && p.stats && (
+        <div className="stats">
+          {[MessageCircle, Repeat2, Heart, ChartNoAxesColumn].map((Icon, i) => (
+            <span key={Icon.displayName}>
+              <Icon />
+              {p.stats?.[i]}
+            </span>
+          ))}
+        </div>
+      )}
+    </>
+  );
   return (
     <article
       className={quote ? "quote" : ""}
@@ -337,91 +427,20 @@ export function Card({ p, account, quote = false }: { p: Post; account: string; 
         </small>
       )}
       {p.rt && <small>↻ @{p.rt} がリポスト</small>}
-      <div className="flex gap-2 items-start">
-        <button
-          className="avatar"
-          onClick={(e) => {
-            e.stopPropagation();
-            profile();
-          }}
-        >
-          {p.avatar ? <img alt="" src={p.avatar} /> : p.name[0]}
-        </button>
-        <div className="min-w-0 grow">
-          <div className="flex items-center gap-1">
-            <button
-              className="author"
-              onClick={(e) => {
-                e.stopPropagation();
-                profile();
-              }}
-            >
-              {p.name}
-            </button>
-            {p.verified && <BadgeCheck className="blue" />}
-            {p.locked && <LockKeyhole />}
-            <span className="truncate muted">@{p.user}</span>
-            {p.time > 0 && <time title={new Date(p.time).toLocaleString()}>{relative(p.time)}</time>}
-          </div>
-          {p.reply && (
-            <small className="replyLine">
-              返信先{" "}
-              <button
-                className="inlineLink"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  detail({ account, user: p.reply });
-                }}
-              >
-                @{p.reply}
-              </button>
-            </small>
-          )}
-          <Body p={p} account={account} />
-          {p.media.length > 0 && (
-            <div className={`media ${p.media.length > 1 ? "multi" : ""}`}>
-              {p.media.map((m, i) =>
-                m.video ? (
-                  <Video key={m.url} media={m} />
-                ) : (
-                  <button
-                    key={m.url}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      set({ image: { index: i, images: p.media.map((x) => x.url) } });
-                    }}
-                  >
-                    <img src={m.url} alt="投稿画像" loading="lazy" />
-                  </button>
-                ),
-              )}
-            </div>
-          )}
-          {p.card ? (
-            <LinkPreview card={p.card} fallbackUrl={p.link} />
-          ) : (
-            p.link && (
-              <UrlLink url={p.link} className="preview" maxLength={Number.POSITIVE_INFINITY}>
-                <ExternalLink />
-                <span className="previewText">
-                  {formatUrlDisplay(p.link, { maxLength: Number.POSITIVE_INFINITY })}
-                </span>
-              </UrlLink>
-            )
-          )}
-          {p.quote && !quote && <Card p={p.quote} quote account={account} />}
-          {!quote && p.stats && (
-            <div className="stats">
-              {[MessageCircle, Repeat2, Heart, ChartNoAxesColumn].map((Icon, i) => (
-                <span key={Icon.displayName}>
-                  <Icon />
-                  {p.stats?.[i]}
-                </span>
-              ))}
-            </div>
-          )}
+      {quote ? (
+        <div className="min-w-0">
+          {header}
+          <div className="quoteBody">{content}</div>
         </div>
-      </div>
+      ) : (
+        <div className="flex gap-2 items-start">
+          {avatarButton}
+          <div className="min-w-0 grow">
+            {header}
+            {content}
+          </div>
+        </div>
+      )}
     </article>
   );
 }
