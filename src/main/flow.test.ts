@@ -223,6 +223,24 @@ describe("X応答の正規化", () => {
     expect(merge([preview], [original])[0]).toEqual(original);
     expect(merge([original], [preview])[0]).toEqual(original);
   });
+  it("画面から反応数の欠損と広告の判定を補い、通常取得した本文と0件を維持する", () => {
+    const full = { ...samples(s, Date.now(), 1)[0], text: "全文", stats: ["–", "2", "0", "–"] };
+    const visible = { ...full, visibleOnly: true, ad: true, text: "一部", stats: ["3", "–", "7", "100"] };
+    const [item] = merge([full], [visible]);
+    expect(item).toMatchObject({ text: "全文", stats: ["3", "2", "0", "100"], ad: true });
+    expect(matcher({ ...blank, ads: true })(item)).toBe(false);
+  });
+  it("複数形式の広告識別子を扱い、通常の投稿は残す", () => {
+    const item = { tweet_results: { result: tweet } };
+    for (const meta of [
+      { promoted_metadata: {} },
+      { promotedMetadata: {} },
+      { entry_id: "promoted-tweet-42" },
+    ]) {
+      expect(parse({ ...meta, content: item })[0].ad).toBe(true);
+    }
+    expect(parse(item)[0].ad).toBe(false);
+  });
   it("同一IDは新しい情報を優先する", () => {
     const rows = samples(s, Date.now(), 2);
     expect(merge(rows, [{ ...rows[0], text: "更新" }]).map((v) => v.text)).toEqual(["更新", rows[1].text]);

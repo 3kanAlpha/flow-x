@@ -234,7 +234,11 @@ export function parse(payload: unknown) {
       return;
     }
     const o = v as Record<string, unknown>;
-    const promoted = ad || !!o.promotedMetadata || str(o.entryId).startsWith("promoted-");
+    const promoted =
+      ad ||
+      !!o.promotedMetadata ||
+      !!o.promoted_metadata ||
+      /^promoted[-_]/i.test(str(o.entryId ?? o.entry_id));
     if (o.itemType === "TimelineNotification" || o.__typename === "TimelineNotification") {
       const text =
         str(obj(o.notification).message) ||
@@ -277,11 +281,20 @@ export function merge(current: Post[], next: Post[]) {
   const byId = new Map(current.map((p) => [p.id, p]));
   for (const post of next) {
     const old = byId.get(post.id);
-    if (old && post.visibleOnly && !old.visibleOnly) continue;
+    if (old && post.visibleOnly && !old.visibleOnly) {
+      const stats = old.stats?.map((n, i) => (n === "–" ? (post.stats?.[i] ?? n) : n)) ?? post.stats;
+      byId.set(post.id, { ...old, stats, ad: old.ad || post.ad });
+      continue;
+    }
     // 通常の応答で画像や数値が省略されていれば、画面から取得済みの情報で補う。
     if (old?.visibleOnly) {
       const stats = post.stats?.map((n, i) => (n === "–" ? (old.stats?.[i] ?? n) : n)) ?? old.stats;
-      byId.set(post.id, { ...post, stats, media: post.media.length ? post.media : old.media });
+      byId.set(post.id, {
+        ...post,
+        stats,
+        ad: old.ad || post.ad,
+        media: post.media.length ? post.media : old.media,
+      });
     } else byId.set(post.id, post);
   }
   return [...byId.values()].sort((a, b) => b.time - a.time).slice(0, 2000);

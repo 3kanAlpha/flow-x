@@ -174,7 +174,8 @@ function operation(s: Source, raw: string) {
   )
     return "posts";
   if (!/^\/(?:i\/api\/)?graphql\//.test(url.pathname)) return;
-  const name = (url.pathname.split("/").pop() ?? "").replace(/V\d+$/, "");
+  // 同じホームでもアカウントにより操作名に Query やバージョンが付く。
+  const name = (url.pathname.split("/").pop() ?? "").replace(/V\d+$/, "").replace(/Query$/, "");
   if (!s.post && s.user && ["UserByScreenName", "UserByRestId"].includes(name)) return "profile";
   if ((s.post ? ["TweetDetail", "TweetResultByRestId"] : operations[s.kind]).includes(name)) return "posts";
   if (
@@ -222,9 +223,10 @@ export async function observe(
     receive([], message);
   }
   const home = s.kind === "おすすめ" || s.kind === "フォロー中";
-  let reading = false;
+  let reading = false,
+    attempted = false;
   async function readVisible(manual: boolean) {
-    if (closed || reading || (!manual && received)) return;
+    if (closed || reading || (!manual && (received || attempted))) return;
     if (!onTarget(s, wc.getURL())) {
       if (manual) fail("[PAGE] Xのホームを開いてください。");
       return;
@@ -250,6 +252,8 @@ export async function observe(
         fail("[ACCOUNT] 登録したアカウントと一致しません。");
         return;
       }
+      if (!manual && !page.kind && diagnostic.startsWith("[TAB]")) return;
+      attempted = true;
       if (!page.kind || !user) {
         const result = await dialog.showMessageBox(win, {
           type: "question",
@@ -282,9 +286,15 @@ export async function observe(
     win.setMenuBarVisibility(true);
   }
   title(home ? `${instruction} ｜ 反応がない場合は Ctrl+Enter` : instruction);
-  const fallback = setTimeout(() => {
-    if (home && !received && (!diagnostic || /^\[(FORMAT|BODY|PARSE)\]/.test(diagnostic)))
-      void readVisible(false);
+  // 最初に別タブが表示された場合も、本人が対象タブに切り替えるまで待つ。
+  const fallback = setInterval(() => {
+    if (!home || received || closed || attempted) {
+      clearInterval(fallback);
+      return;
+    }
+    if (reading || pending.size || (diagnostic && !/^\[(TAB|WAIT|FORMAT|BODY|PARSE|VIEW)\b/.test(diagnostic)))
+      return;
+    void readVisible(false);
   }, 5500);
   const timer = setTimeout(() => {
     if (!received && !diagnostic)
@@ -292,7 +302,7 @@ export async function observe(
   }, 20000);
   win.on("closed", () => {
     clearTimeout(timer);
-    clearTimeout(fallback);
+    clearInterval(fallback);
     pending.clear();
     closed = true;
     windows.delete(s.account);

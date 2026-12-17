@@ -32,7 +32,7 @@ async function main() {
         ses.protocol.handle("https", (req) => {
           if (number === 2 && new URL(req.url).pathname === "/home" && ++secondVisits > 1) {
             return new Response(
-              '<main><span role="tab" aria-selected="true">For you</span><article><a href="/mock/status/987"><time datetime="2026-01-01T12:00:00Z">now</time></a><div data-testid="tweetText">Second account post</div><button data-testid="like" aria-label="123 likes"></button></article></main>',
+              '<main><span role="tab" aria-selected="true">For you</span><article><a href="/mock/status/987"><time datetime="2026-01-01T12:00:00Z">now</time></a><div data-testid="tweetText">Second account post</div><div role="group" aria-label="7 replies, 213 reposts, 1,234 views"><button aria-label="123 likes"></button></div></article><article><a href="/mock/status/988">ad</a><span>Ad</span><p>Test promotion</p></article></main>',
               { headers: { "content-type": "text/html" } },
             );
           }
@@ -77,7 +77,7 @@ async function main() {
             value.counts = { reply_count: 2, retweet_count: 3, favorite_count: 456 };
             return Response.json(example);
           }
-          if (op === "HomeLatestTimeline") return Response.json(tweet("43", "フォロー中の投稿"));
+          if (op === "HomeLatestTimelineQuery") return Response.json(tweet("43", "フォロー中の投稿"));
           if (op === "TweetDetail")
             return Response.json([
               tweet("42", "詳細の本文"),
@@ -128,7 +128,7 @@ async function main() {
           const paths = routes[url.pathname] || [];
           return new Response(
             `<a data-testid="AppTabBar_Profile_Link" href="/test">test</a>
-<button onclick="fetch('/i/api/graphql/test/HomeLatestTimeline')">Following</button>
+<button onclick="fetch('/i/api/graphql/test/HomeLatestTimelineQuery')">Following</button>
 <button onclick="fetch('/i/api/graphql/test/HomeLatestTimeline?fail')">Failure</button>
 <main>${op === "mentions" ? "" : '<article data-testid="notification">画面上の通知</article>'}</main>
 <button onclick="fetch('/i/api/2/notifications/mentions.json')">Mention</button>
@@ -255,7 +255,18 @@ async function main() {
     await p.locator(".column").last().getByRole("button", { name: "Xで読み込む" }).click();
     await p.locator(".column").last().getByText("Second account post").waitFor({ timeout: 11000 });
     await closeX();
-    await p.locator(".column").last().locator(".stats").getByText("123").waitFor();
+    const stats = p.locator(".column").last().locator(".stats");
+    for (const count of ["7", "213", "123", "1,234"]) await stats.getByText(count, { exact: true }).waitFor();
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(path.join(dir, "data", "flow.db"), { readOnly: true });
+    try {
+      const feed = db.prepare("SELECT v FROM feeds WHERE k=?").get(saved.accounts[1].id + ":おすすめ::");
+      const items = JSON.parse(feed.v).posts;
+      if (!items.find((p) => p.id === "988")?.ad || items.find((p) => p.id === "987")?.ad)
+        throw Error("画面上の広告の判別に失敗しました");
+    } finally {
+      db.close();
+    }
     // カラムの再取得でページ遷移が失敗しても画面を破棄せず、前回の一覧を残す。
     await p.locator(".column").nth(1).getByRole("button", { name: "更新", exact: true }).click();
     await p.getByText(/\[NAV/).waitFor();
