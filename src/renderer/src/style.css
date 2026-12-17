@@ -426,7 +426,62 @@ video {
 }
 .noticeOnly {
   cursor: text;
+}
+.noticeIconCol {
+  width: 28px;
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
+  flex: none;
+}
+.noticeIconCol svg {
+  width: 20px;
+  height: 20px;
+}
+.noticeAvatars {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.noticeAvatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: color-mix(in srgb, var(--line) 70%, var(--panel));
+  flex: none;
+}
+.noticeHeading {
+  line-height: 1.5;
   white-space: pre-wrap;
+}
+.noticeExcerpt {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+  white-space: pre-wrap;
+  line-height: 1.5;
+  font-size: 0.94em;
+}
+.noticeLink {
+  width: 22px;
+  height: 22px;
+}
+.noticeMeta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.noticeLike {
+  color: #f45d8b;
+}
+.noticeRt {
+  color: #38c172;
+}
+.replyLine {
+  margin-top: 1px;
 }
 .profile strong {
   font-size: 19px;

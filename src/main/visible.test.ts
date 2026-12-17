@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { visiblePosts } from "./visible";
+import { normalizeNoticeText, parseDisplayTime, visibleNotifications, visiblePosts } from "./visible";
 
 const sample = {
   selected: "For you",
@@ -33,4 +33,88 @@ it("投稿の識別と画像配信元を検査する", () => {
 it("未識別のタブをおすすめとして扱わない", () => {
   expect(visiblePosts({ ...sample, selected: "フォロー中" }).kind).toBe("フォロー中");
   expect(visiblePosts({ ...sample, selected: "" }).kind).toBeUndefined();
+});
+it("画面上の日時表記をタイムスタンプに変換する", () => {
+  const now = new Date(2026, 11, 17, 15, 0, 0).getTime();
+  expect(parseDisplayTime("2026-01-01T00:00:00Z", now)).toBe(Date.parse("2026-01-01T00:00:00Z"));
+  expect(parseDisplayTime("10月22日", now)).toBe(new Date(2026, 9, 22).getTime());
+  expect(parseDisplayTime("12月25日", now)).toBe(new Date(2025, 11, 25).getTime());
+  expect(parseDisplayTime("2025年10月22日", now)).toBe(new Date(2025, 9, 22).getTime());
+  expect(parseDisplayTime("3時間", now)).toBe(now - 3 * 3600000);
+  expect(parseDisplayTime("Oct 22", now)).toBe(new Date(2026, 9, 22).getTime());
+});
+it("通知画面から返信投稿とアクション通知を区別して変換する", () => {
+  const now = new Date(2026, 11, 17, 15, 0, 0).getTime();
+  const res = visibleNotifications(
+    {
+      empty: false,
+      items: [
+        {
+          kind: "post",
+          id: "99",
+          user: "helper",
+          name: "サポート",
+          text: "返信本文",
+          time: "10月22日",
+          reply: "target_user",
+          avatar: "https://pbs.twimg.com/profile_images/1.jpg",
+          photos: [],
+          stats: ["1", "–", "–", "–"],
+        },
+        {
+          kind: "notice",
+          text: "Alice\nさんと他6人にフォローされました·\n12月7日",
+          time: "12月7日",
+          avatars: [
+            "https://pbs.twimg.com/profile_images/2.jpg",
+            "https://pbs.twimg.com/profile_images/3.jpg",
+            "https://evil.example/a.jpg",
+          ],
+          link: "https://x.com/target_user/status/50",
+        },
+        {
+          kind: "notice",
+          text: "外部URL付き通知",
+          time: "",
+          link: "https://evil.example/status/50",
+        },
+      ],
+    },
+    now,
+  );
+  expect(res.posts).toMatchObject([
+    {
+      id: "99",
+      user: "helper",
+      name: "サポート",
+      reply: "target_user",
+      text: "返信本文",
+      time: new Date(2026, 9, 22).getTime(),
+      avatar: "https://pbs.twimg.com/profile_images/1.jpg",
+      stats: ["1", "–", "–", "–"],
+    },
+    {
+      noticeOnly: true,
+      text: "Aliceさんと他6人にフォローされました",
+      time: new Date(2026, 11, 7).getTime(),
+      avatar: "https://pbs.twimg.com/profile_images/2.jpg",
+      avatars: ["https://pbs.twimg.com/profile_images/2.jpg", "https://pbs.twimg.com/profile_images/3.jpg"],
+      link: "https://x.com/target_user/status/50",
+    },
+    {
+      noticeOnly: true,
+      text: "外部URL付き通知",
+      link: undefined,
+    },
+  ]);
+});
+it("改行されたフォローやいいね通知の見出しを1文に繋げ重複日時を除く", () => {
+  expect(normalizeNoticeText("Alice\nさんにフォローされました·\n15時間")).toBe("Aliceさんにフォローされました");
+  expect(normalizeNoticeText("Alice\nさんと他6人にフォローされました·\n12月7日")).toBe(
+    "Aliceさんと他6人にフォローされました",
+  );
+  expect(normalizeNoticeText("Alice\nさんがあなたのポストをいいねしました·\n3時間\n元ポスト本文")).toBe(
+    "Aliceさんがあなたのポストをいいねしました\n元ポスト本文",
+  );
+  expect(normalizeNoticeText("Alice\nfollowed you\n·\n15h")).toBe("Alice followed you");
 });

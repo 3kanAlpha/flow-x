@@ -90,6 +90,7 @@ export type Post = {
   cachedAt?: number;
   parent?: string;
   avatar?: string;
+  avatars?: string[];
   verified?: boolean;
   locked?: boolean;
   media: { url: string; video?: string; gif?: boolean }[];

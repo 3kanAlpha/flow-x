@@ -42,7 +42,12 @@ export function parseProfile(payload: unknown, expected: string): Profile | unde
     joined: Date.parse(str(core.created_at ?? legacy.created_at)) || undefined,
     followers: count(legacy.followers_count),
     following: count(legacy.friends_count),
-    verified: !!(user.is_blue_verified || legacy.verified),
+    verified: !!(
+      user.is_blue_verified ||
+      legacy.verified ||
+      obj(user.verification).is_blue_verified ||
+      obj(user.verification).verified
+    ),
     locked: !!(obj(user.privacy).protected ?? legacy.protected),
     pinned: /^\d+$/.test(pinned) ? pinned : undefined,
     fetched: Date.now(),
@@ -60,8 +65,10 @@ function attachments(tweet: Record<string, unknown>, legacy: Record<string, unkn
   }
   const items = new Map<string, Post["media"][number]>();
   const links = new Set<string>();
+  const targets = new Set<string>();
   for (const raw of [...entries, ...refs]) {
     const e = obj(raw);
+    if (str(e.expanded_url)) targets.add(str(e.expanded_url));
     const url = mediaURL(e.media_url_https);
     if (!url) continue;
     const video = arr(obj(e.video_info).variants)
@@ -73,7 +80,7 @@ function attachments(tweet: Record<string, unknown>, legacy: Record<string, unkn
     if (!items.has(url) || video) items.set(url, { url, video, gif: e.type === "animated_gif" });
     if (str(e.url)) links.add(str(e.url));
   }
-  return { media: [...items.values()], links, refs };
+  return { media: [...items.values()], links, refs, targets };
 }
 function post(raw: unknown, depth = 0): Post | undefined {
   if (depth > 2) return;
@@ -96,7 +103,7 @@ function post(raw: unknown, depth = 0): Post | undefined {
   if (rt) return { ...rt, rt: user };
   const note = obj(obj(obj(t.note_tweet).note_tweet_results).result);
   let text = str(note.text) || str(details.full_text) || str(l.full_text);
-  const { media, links, refs } = attachments(t, l);
+  const { media, links, refs, targets } = attachments(t, l);
   if (media.length) {
     for (const ref of refs) {
       if (str(ref.url)) links.add(str(ref.url));
@@ -106,7 +113,6 @@ function post(raw: unknown, depth = 0): Post | undefined {
     obj,
   );
   const external = new Map<string, string>();
-  const targets = new Set(refs.map((e) => str(e.expanded_url)).filter(Boolean));
   for (const e of urls) {
     const short = str(e.url),
       expanded = str(e.expanded_url);
@@ -149,9 +155,14 @@ function post(raw: unknown, depth = 0): Post | undefined {
     user,
     name: str(c.name ?? a.name) || user,
     avatar: mediaURL(obj(u.avatar).image_url ?? a.profile_image_url_https),
-    verified: !!(u.is_blue_verified || a.verified),
+    verified: !!(
+      u.is_blue_verified ||
+      a.verified ||
+      obj(u.verification).is_blue_verified ||
+      obj(u.verification).verified
+    ),
     locked: !!(obj(u.privacy).protected ?? a.protected),
-    bio: str(a.description),
+    bio: str(a.description || obj(u.profile_bio).description),
     text: text.replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">").trim(),
     media,
     time: created,
@@ -171,11 +182,22 @@ export function emptyNotifications(payload: unknown) {
   const root = obj(payload),
     objects = obj(root.globalObjects);
   if (arr(root.errors).length) return false;
-  const data = obj(root.data),
-    timeline = obj(obj(data.viewer).notifications_timeline);
+  const data = obj(root.data);
+  const viewerUser = obj(obj(obj(data.viewer_v2).user_results).result);
+  const timeline = obj(obj(data.viewer).notifications_timeline ?? viewerUser.notification_timeline);
   const instructions = arr(obj(root.timeline).instructions ?? obj(timeline.timeline).instructions);
   const entries = instructions.flatMap((i) => arr(obj(i).entries ?? obj(obj(i).addEntries).entries));
-  if (entries.some((e) => !/^cursor[-_]/i.test(str(obj(e).entryId)))) return false;
+  const isCursor = (e: unknown) => {
+    const item = obj(e);
+    const id = str(item.entryId ?? item.entry_id);
+    const content = obj(item.content);
+    return (
+      /^cursor[-_]/i.test(id) ||
+      content.__typename === "TimelineTimelineCursor" ||
+      content.entryType === "TimelineTimelineCursor"
+    );
+  };
+  if (entries.some((e) => !isCursor(e))) return false;
   const emptyMap = (v: unknown) =>
     v !== null && typeof v === "object" && !Array.isArray(v) && Object.keys(obj(v)).length === 0;
   return (
@@ -240,13 +262,20 @@ export function parse(payload: unknown) {
       !!o.promoted_metadata ||
       /^promoted[-_]/i.test(str(o.entryId ?? o.entry_id));
     if (o.itemType === "TimelineNotification" || o.__typename === "TimelineNotification") {
+      const inner = obj(o.notification);
       const text =
-        str(obj(o.notification).message) ||
-        str(obj(obj(o.notification).message).text) ||
+        str(inner.message) ||
+        str(obj(inner.message).text) ||
+        str(obj(inner.rich_message).text) ||
         str(obj(o.message).text) ||
-        str(obj(o.richMessage).text);
+        str(obj(o.richMessage).text) ||
+        str(obj(o.rich_message).text);
       if (text) {
-        const n = notification(text, str(o.id), Number(o.timestampMs));
+        const n = notification(
+          text,
+          str(o.id || inner.id),
+          Number(o.timestampMs ?? o.timestamp_ms ?? inner.timestampMs ?? inner.timestamp_ms),
+        );
         found.set(n.id, n);
       }
     }
@@ -279,7 +308,34 @@ export function incomplete(p: Post) {
 }
 export function merge(current: Post[], next: Post[]) {
   const byId = new Map(current.map((p) => [p.id, p]));
+  const compactNotice = (text: string) =>
+    text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && l !== "·" && l !== "・")
+      .join("")
+      .replace(/[·・]\s*(?:(?:\d{4}年)?\d{1,2}月\d{1,2}日|\d+\s*(?:秒前?|分前?|時間前?|日前?|[smhd])|[A-Za-z]{3}\s+\d{1,2}(?:,\s*\d{4})?)?/gi, "")
+      .replace(/\s+/g, "");
   for (const post of next) {
+    // 同じ投稿が生テキストの仮通知(noticeOnly)として残っていた場合は構造化済みの投稿に置き換える。
+    if (!post.noticeOnly && post.user && post.text) {
+      const snippet = post.text.slice(0, 24);
+      for (const [id, existing] of byId) {
+        if (
+          existing.noticeOnly &&
+          existing.text.includes(`@${post.user}`) &&
+          existing.text.includes(snippet)
+        )
+          byId.delete(id);
+      }
+    }
+    // 改行や末尾時刻の差だけでIDが変わった旧形式のnoticeOnlyを新しい整形済みnoticeOnlyで置き換える。
+    if (post.noticeOnly && post.text) {
+      const sig = compactNotice(post.text);
+      for (const [id, existing] of byId) {
+        if (id !== post.id && existing.noticeOnly && compactNotice(existing.text) === sig) byId.delete(id);
+      }
+    }
     const old = byId.get(post.id);
     if (old && post.visibleOnly && !old.visibleOnly) {
       const stats = old.stats?.map((n, i) => (n === "–" ? (post.stats?.[i] ?? n) : n)) ?? post.stats;

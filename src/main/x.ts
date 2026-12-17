@@ -1,8 +1,8 @@
 import { BrowserWindow, dialog, Menu, session } from "electron";
 import type { Post, Profile, Source } from "../shared";
 import { confirmationCandidate, readIdentity, resolveIdentity } from "./identity";
-import { emptyNotifications, notification, parse, parseProfile } from "./posts";
-import { visiblePosts, visibleScript } from "./visible";
+import { emptyNotifications, parse, parseProfile } from "./posts";
+import { notificationScript, visibleNotifications, visiblePosts, visibleScript } from "./visible";
 export const partition = (id: string) => session.fromPartition(`persist:flow-${id}`);
 export function route(s: Source) {
   if (s.post) return `/i/status/${s.post}`;
@@ -174,8 +174,8 @@ function operation(s: Source, raw: string) {
   )
     return "posts";
   if (!/^\/(?:i\/api\/)?graphql\//.test(url.pathname)) return;
-  // 同じホームでもアカウントにより操作名に Query やバージョンが付く。
-  const name = (url.pathname.split("/").pop() ?? "").replace(/V\d+$/, "").replace(/Query$/, "");
+  // 同じホームでもクライアントやアカウントにより操作名に Query やバージョンが付く。
+  const name = (url.pathname.split("/").pop() ?? "").replace(/(?:V\d+|Query)+$/, "");
   if (!s.post && s.user && ["UserByScreenName", "UserByRestId"].includes(name)) return "profile";
   if ((s.post ? ["TweetDetail", "TweetResultByRestId"] : operations[s.kind]).includes(name)) return "posts";
   if (
@@ -201,6 +201,7 @@ export async function observe(
     d = wc.debugger;
   windows.set(s.account, win);
   const pending = new Map<string, "posts" | "profile">();
+  const ignored = new Set<string>();
   const target = s.post ? "ポスト詳細" : s.kind;
   const instruction =
     s.kind === "フォロー中" || s.kind === "おすすめ"
@@ -308,6 +309,7 @@ export async function observe(
     clearTimeout(timer);
     clearInterval(fallback);
     pending.clear();
+    ignored.clear();
     closed = true;
     windows.delete(s.account);
     if (!received && !diagnostic)
@@ -335,14 +337,25 @@ export async function observe(
   }
   d.on("message", async (_, method, p) => {
     if (closed) return;
+    if (method === "Network.requestWillBeSent") {
+      // x-web は api.x.com へクロスオリジン通信するため CORS の OPTIONS プリフライトを除外する。
+      if (p.request?.method === "OPTIONS" || p.type === "Preflight") ignored.add(p.requestId);
+      return;
+    }
     if (method === "Network.responseReceived") {
+      const status = Number(p.response.status);
+      if (
+        ignored.delete(p.requestId) ||
+        p.type === "Preflight" ||
+        (status === 200 && p.response?.mimeType === "")
+      )
+        return;
       const type = operation(s, p.response.url);
       if (!type) return;
       if (type === "other") {
         if (!received && !pending.size) fail(`[TAB] Xの「${expectedTab}」タブを選択してください。`);
         return;
       }
-      const status = Number(p.response.status);
       if (status === 429) {
         fail("[HTTP 429] 利用制限中です。時間をおいて再試行してください。");
         return;
@@ -358,6 +371,7 @@ export async function observe(
       pending.set(p.requestId, type);
       return;
     }
+    if (method === "Network.loadingFailed" || method === "Network.loadingFinished") ignored.delete(p.requestId);
     const type = pending.get(p.requestId);
     if (!type) return;
     if (method === "Network.loadingFailed") {
@@ -381,20 +395,20 @@ export async function observe(
       const profile = type === "profile" ? parseProfile(raw, s.user) : undefined;
       if (type === "profile" && !profile) return;
       const posts = type === "posts" ? parse(raw) : [];
-      // Xで本人が開いた通知画面の表示文だけを、通知が変換できない時に補う。
+      // Xで本人が開いた通知画面の表示内容から、通知が変換できない時や差分0件の時に構造化して補う。
       let empty = false;
       if (!posts.length && (s.kind === "通知" || s.kind === "メンション") && onTarget(s, wc.getURL())) {
-        await new Promise((r) => setTimeout(r, 800));
-        if (closed || !onTarget(s, wc.getURL())) return;
-        empty =
-          emptyNotifications(raw) ||
-          (await wc.executeJavaScript(`!!document.querySelector('main [data-testid="emptyState"]')`));
-        const visible: unknown = await wc.executeJavaScript(
-          `Array.from(document.querySelectorAll('main [data-testid="notification"]')).slice(0,50).map(n=>n.innerText.trim().slice(0,2000))`,
-        );
-        if (Array.isArray(visible))
-          for (const text of visible)
-            if (typeof text === "string" && text.trim()) posts.push(notification(text, "", 0));
+        empty = emptyNotifications(raw);
+        for (const wait of [800, 600, 600]) {
+          await new Promise((r) => setTimeout(r, wait));
+          if (closed || !onTarget(s, wc.getURL())) return;
+          const page = visibleNotifications(
+            await wc.executeJavaScriptInIsolatedWorld(1001, [{ code: notificationScript }]),
+          );
+          if (page.empty) empty = true;
+          posts.push(...page.posts);
+          if (posts.length || page.empty) break;
+        }
       }
       if (!posts.length && !profile && !empty) {
         if (!received && !s.user)

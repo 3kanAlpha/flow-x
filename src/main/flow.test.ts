@@ -55,15 +55,40 @@ describe("X応答の正規化", () => {
   it("detailsとcountsに分かれた投稿を本文・日時・件数を含めて変換する", () => {
     const modern = {
       ...tweet,
+      core: {
+        user_results: {
+          result: {
+            core: { screen_name: "sample", name: "空" },
+            profile_bio: { description: "x-web自己紹介" },
+            verification: { is_blue_verified: true },
+          },
+        },
+      },
       legacy: {},
-      details: { full_text: "本文 https://t.co/example", created_at_ms: "1700000000000" },
+      details: { full_text: "本文 https://t.co/example https://t.co/pic", created_at_ms: "1700000000000" },
       counts: { favorite_count: 0, reply_count: 4, retweet_count: 9 },
       views: { count: "120" },
-      url_entities: [{ url: "https://t.co/example", expanded_url: "https://example.org/" }],
+      media_entities2: [
+        {
+          media_url_https: "https://pbs.twimg.com/media/xweb",
+          expanded_url: "https://x.com/sample/status/42/photo/1",
+        },
+      ],
+      url_entities: [
+        { url: "https://t.co/example", expanded_url: "https://example.org/" },
+        { url: "https://t.co/pic", expanded_url: "https://x.com/sample/status/42/photo/1" },
+      ],
     };
     const rows = parse({ tweet_results: { result: modern } });
     expect(rows).toMatchObject([
-      { text: "本文 https://example.org/", time: 1700000000000, stats: ["4", "9", "0", "120"] },
+      {
+        text: "本文 https://example.org/",
+        bio: "x-web自己紹介",
+        verified: true,
+        time: 1700000000000,
+        stats: ["4", "9", "0", "120"],
+        media: [{ url: "https://pbs.twimg.com/media/xweb" }],
+      },
     ]);
   });
   it("分離された添付画像と動画を重複なく取り込み、外部リンクは残す", () => {
@@ -157,6 +182,55 @@ describe("X応答の正規化", () => {
   it("空の通知一覧と未対応の形式、取得エラーを区別する", () => {
     expect(emptyNotifications({ globalObjects: { tweets: {}, notifications: {} } })).toBe(true);
     expect(emptyNotifications({ timeline: { instructions: [{ addEntries: { entries: [] } }] } })).toBe(true);
+    expect(
+      emptyNotifications({
+        data: {
+          viewer_v2: {
+            user_results: {
+              result: {
+                notification_timeline: {
+                  timeline: {
+                    instructions: [
+                      {
+                        __typename: "TimelineAddEntries",
+                        entries: [
+                          {
+                            entry_id: "cursor-top-1",
+                            content: { __typename: "TimelineTimelineCursor" },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+    ).toBe(true);
+    expect(
+      emptyNotifications({
+        data: {
+          viewer_v2: {
+            user_results: {
+              result: {
+                notification_timeline: {
+                  timeline: {
+                    instructions: [
+                      {
+                        __typename: "TimelineAddEntries",
+                        entries: [{ entry_id: "notification-1", content: { __typename: "TimelineTimelineItem" } }],
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+    ).toBe(false);
     expect(emptyNotifications({ globalObjects: { tweets: {}, notifications: { unrecognized: {} } } })).toBe(
       false,
     );
@@ -169,6 +243,13 @@ describe("X応答の正規化", () => {
     });
     expect(rows).toMatchObject([{ noticeOnly: true, text: "フォローされました" }]);
     expect(merge(rows, rows)).toHaveLength(1);
+    const modern = parse({
+      __typename: "TimelineNotification",
+      id: "n2",
+      timestamp_ms: "1700000000000",
+      rich_message: { text: "いいねされました" },
+    });
+    expect(modern).toMatchObject([{ noticeOnly: true, text: "いいねされました", time: 1700000000000 }]);
   });
   it("通知からポストと時刻を取り出す", () => {
     const payload = {
@@ -244,6 +325,46 @@ describe("X応答の正規化", () => {
   it("同一IDは新しい情報を優先する", () => {
     const rows = samples(s, Date.now(), 2);
     expect(merge(rows, [{ ...rows[0], text: "更新" }]).map((v) => v.text)).toEqual(["更新", rows[1].text]);
+  });
+  it("生テキストの仮通知を構造化済みの返信投稿で置き換える", () => {
+    const legacyNotice = {
+      noticeOnly: true,
+      id: "notice-old",
+      user: "",
+      name: "通知",
+      text: "サポート\n@helper\n10月22日\n返信先: @meさん\n返信の本文テキストです",
+      media: [],
+      time: 0,
+    };
+    const structured = {
+      id: "99",
+      user: "helper",
+      name: "サポート",
+      text: "返信の本文テキストです",
+      reply: "me",
+      media: [],
+      time: 1700000000000,
+    };
+    expect(merge([legacyNotice], [structured])).toEqual([structured]);
+    const oldFollow = {
+      noticeOnly: true,
+      id: "notice-follow-old",
+      user: "",
+      name: "通知",
+      text: "Alice\nさんにフォローされました·\n15時間",
+      media: [],
+      time: 100,
+    };
+    const newFollow = {
+      noticeOnly: true,
+      id: "notice-follow-new",
+      user: "",
+      name: "通知",
+      text: "Aliceさんにフォローされました",
+      media: [],
+      time: 100,
+    };
+    expect(merge([oldFollow], [newFollow])).toEqual([newFollow]);
   });
 });
 describe("設定とキャッシュ", () => {

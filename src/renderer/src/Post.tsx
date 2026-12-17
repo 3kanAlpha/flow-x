@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   ArrowRight,
   BadgeCheck,
+  Bell,
   ChartNoAxesColumn,
   ChevronLeft,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   LockKeyhole,
   MessageCircle,
   Repeat2,
+  UserPlus,
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -61,12 +63,17 @@ function Video({ media }: { media: Post["media"][number] }) {
     />
   );
 }
-function Body({ p, account }: { p: Post; account: string }) {
-  const [more, expand] = useState(false);
-  const text = more ? p.text : p.text.slice(0, 300);
+function NoticeIcon({ text }: { text: string }) {
+  if (/いいね|liked/i.test(text)) return <Heart className="noticeLike" />;
+  if (/リポスト|リツイート|repost|retweet/i.test(text)) return <Repeat2 className="noticeRt" />;
+  if (/フォロー|follow/i.test(text)) return <UserPlus className="blue" />;
+  if (/返信|リプライ|メンション|repli|mention/i.test(text)) return <MessageCircle className="blue" />;
+  return <Bell className="muted" />;
+}
+function RichText({ text, account }: { text: string; account: string }) {
   let i = 0;
   return (
-    <div className="body">
+    <>
       {text.split(/(https?:\/\/[^\s]+|@[\w]+|#[\p{L}\p{N}_]+)/gu).map((part, n) => {
         i += part.length;
         if (!(n % 2)) return part;
@@ -85,6 +92,15 @@ function Body({ p, account }: { p: Post; account: string }) {
           </button>
         );
       })}
+    </>
+  );
+}
+function Body({ p, account }: { p: Post; account: string }) {
+  const [more, expand] = useState(false);
+  const text = more ? p.text : p.text.slice(0, 300);
+  return (
+    <div className="body">
+      <RichText text={text} account={account} />
       {!more && p.text.length > 300 && (
         <button
           className="inlineLink"
@@ -99,14 +115,88 @@ function Body({ p, account }: { p: Post; account: string }) {
     </div>
   );
 }
+function splitNotice(raw: string) {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!lines.length) return { heading: raw, excerpt: "" };
+  let heading = lines.shift() ?? "";
+  const jaCont =
+    /^(?:さん(?:と他\d+人)?(?:に|が|の)|と他\d+人(?:に|が)|にフォローされました|があなたをフォロー|があなたの|がリポスト|がリツイート|がいいね)/;
+  const enCont = /^(?:and \d+ others?\b|followed you\b|liked your\b|reposted your\b|retweeted your\b)/i;
+  const dateOnly =
+    /^(?:(?:\d{4}年)?\d{1,2}月\d{1,2}日|\d+\s*(?:秒前?|分前?|時間前?|日前?|[smhd])|[A-Za-z]{3}\s+\d{1,2}(?:,\s*\d{4})?)$/i;
+  while (lines.length) {
+    if (jaCont.test(lines[0])) heading += lines.shift();
+    else if (enCont.test(lines[0])) heading += ` ${lines.shift()}`;
+    else break;
+  }
+  heading = heading
+    .replace(
+      /\s*[·・]\s*(?:(?:\d{4}年)?\d{1,2}月\d{1,2}日|\d+\s*(?:秒前?|分前?|時間前?|日前?|[smhd])|[A-Za-z]{3}\s+\d{1,2}(?:,\s*\d{4})?)?\s*$/i,
+      "",
+    )
+    .trim();
+  while (lines.length && (lines[0] === "·" || lines[0] === "・" || dateOnly.test(lines[0]))) {
+    lines.shift();
+  }
+  return { heading, excerpt: lines.join("\n") };
+}
 export function Card({ p, account, quote = false }: { p: Post; account: string; quote?: boolean }) {
-  if (p.noticeOnly)
+  if (p.noticeOnly) {
+    const { heading, excerpt } = splitNotice(p.text);
+    const avatars = p.avatars?.length ? p.avatars : p.avatar ? [p.avatar] : [];
+    const meta = (
+      <>
+        {p.time > 0 && <time title={new Date(p.time).toLocaleString()}>{relative(p.time)}</time>}
+        {p.link && (
+          <button
+            className="icon noticeLink"
+            title="Xで開く"
+            onClick={(e) => {
+              e.stopPropagation();
+              external(p.link || "");
+            }}
+          >
+            <ExternalLink />
+          </button>
+        )}
+      </>
+    );
     return (
       <article className="noticeOnly">
-        <small>通知 {relative(p.time)}</small>
-        <div className="body">{p.text}</div>
+        <div className="flex gap-2.5 items-start">
+          <div className="noticeIconCol">
+            <NoticeIcon text={heading} />
+          </div>
+          <div className="min-w-0 grow">
+            {avatars.length > 0 && (
+              <div className="noticeAvatars">
+                <div className="flex flex-wrap gap-1.5 items-center grow">
+                  {avatars.map((src) => (
+                    <img key={src} className="noticeAvatar" alt="" src={src} loading="lazy" />
+                  ))}
+                </div>
+                {meta}
+              </div>
+            )}
+            <div className="flex items-start gap-2">
+              <div className="noticeHeading grow">
+                <RichText text={heading} account={account} />
+              </div>
+              {!avatars.length && meta}
+            </div>
+            {excerpt && (
+              <div className="noticeExcerpt">
+                <RichText text={excerpt} account={account} />
+              </div>
+            )}
+          </div>
+        </div>
       </article>
     );
+  }
   const profile = () => detail({ account, user: p.user, post: p });
   return (
     <article
@@ -129,9 +219,12 @@ export function Card({ p, account, quote = false }: { p: Post; account: string; 
       }}
     >
       {p.notice && (
-        <small>
-          {p.notice.startsWith("さん") ? p.name : ""}
-          {p.notice}
+        <small className="noticeMeta">
+          <NoticeIcon text={p.notice} />
+          <span>
+            {p.notice.startsWith("さん") ? p.name : ""}
+            {p.notice}
+          </span>
         </small>
       )}
       {p.rt && <small>↻ @{p.rt} がリポスト</small>}
@@ -159,9 +252,22 @@ export function Card({ p, account, quote = false }: { p: Post; account: string; 
             {p.verified && <BadgeCheck className="blue" />}
             {p.locked && <LockKeyhole />}
             <span className="truncate muted">@{p.user}</span>
-            <time title={new Date(p.time).toLocaleString()}>{relative(p.time)}</time>
+            {p.time > 0 && <time title={new Date(p.time).toLocaleString()}>{relative(p.time)}</time>}
           </div>
-          {p.reply && <small>返信先 @{p.reply}</small>}
+          {p.reply && (
+            <small className="replyLine">
+              返信先{" "}
+              <button
+                className="inlineLink"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  detail({ account, user: p.reply });
+                }}
+              >
+                @{p.reply}
+              </button>
+            </small>
+          )}
           <Body p={p} account={account} />
           {p.media.length > 0 && (
             <div className={`media ${p.media.length > 1 ? "multi" : ""}`}>

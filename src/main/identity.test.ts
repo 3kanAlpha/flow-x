@@ -14,6 +14,8 @@ describe("ログインしたアカウントの識別", () => {
   });
   it("アイコンのみの表示と本人のプロフィール画面に対応する", () => {
     expect(resolveIdentity({ avatar: "UserAvatar-Container-other_1" })).toBe("other_1");
+    expect(resolveIdentity({ alt: "@other_1" })).toBe("other_1");
+    expect(resolveIdentity({ alt: "アカウント (@other_1)" })).toBe("other_1");
     expect(resolveIdentity({ own: "https://x.com/other_1" })).toBe("other_1");
   });
   it("確認候補はプロフィールに限定し、タイトルとURLの矛盾は拒否する", () => {
