@@ -31,10 +31,10 @@ export function mockAvatarSvg(handle: string): Buffer {
 const names = ["空と散歩", "桜井 葵", "朝の珈琲", "東京の記録", "野原研究室"];
 const users = ["sky_walk", "aoi", "coffee", "city", "note_lab"];
 const bodies = [
-  "夕暮れの空がきれいだったので、少し遠回りして帰りました。 #散歩",
-  "新しい作業環境を整えています。今週はキーボードを試す予定。",
-  "今日の豆はエチオピア。浅煎りで、冷めると少し桃のような香りがします。",
-  "週末は美術館めぐり。気になっていた展示をようやく見に行けました。",
+  "夕暮れの空がきれいだったので、少し遠回りして帰りました。風が心地よくて気持ちいいです。 #散歩\nhttps://example.com/。",
+  "新しい作業環境を整えています。今週はキーボードを試す予定で、候補の比較記事を読み比べています。\nhttps://example.com/articles/2026/04/ergonomic-keyboard-layout-comparison?ref=flow&tab=overview",
+  "今日の豆はエチオピア。浅煎りで、冷めると少し桃のような香りがします。お気に入りの焙煎所メモです。\nhttp://coffee.example.jp/beans/ethiopia-washed-2026",
+  "週末は美術館めぐり。気になっていた展示をようやく見に行けました。解説ページも読んで復習中です。\n参考（https://ja.wikipedia.org/wiki/%E3%82%B3%E3%83%BC%E3%83%92%E3%83%BC）",
   "小さな変化を毎日記録すると、季節の移り変わりがよくわかる。",
 ];
 export function samples(s: Source, start: number, count = 30): Post[] {
@@ -42,18 +42,29 @@ export function samples(s: Source, start: number, count = 30): Post[] {
     const n = start - i * 60000,
       j = Math.abs(Math.floor(n / 60000)) % 5;
     const user = s.user && !s.post ? s.user : users[j];
+    const text =
+      j === 4
+        ? `${bodies[4].repeat(9)} 詳細ログ https://notes.example.org/journals/2026/seasonal-observation-archive/entry-042 続きのメモ。`
+        : bodies[j];
     const p: Post = {
       id: String(n),
       user,
       name: user === users[j] ? names[j] : user,
-      bio: "日々の記録と好きなもの。",
+      bio: "日々の記録と好きなもの。 https://example.com/profile/daily-notes-archive #記録 @sky_walk",
       time: n,
-      text: bodies[j].repeat(j === 4 ? 10 : 1),
+      text,
       media: [],
       verified: j === 1,
       locked: j === 4,
       stats: ["2", "8", "31", "425"],
     };
+    if (j === 1) {
+      p.link =
+        "https://example.com/articles/2026/04/ergonomic-keyboard-layout-comparison?ref=flow&tab=overview";
+    }
+    if (j === 3) {
+      p.link = "https://museum.example.org/exhibitions/2026/spring-retrospective-special";
+    }
     if (j === 0)
       p.media = [0, 1].map((k) => ({
         url:

@@ -20,6 +20,7 @@ import { createRoot } from "react-dom/client";
 import { type Column, effectiveRefreshInterval, key, link, type Position } from "../../shared";
 import { Card, copy, DetailPanel, Menu, Viewer } from "./Post";
 import { AccountFace, Button, Modal } from "./Settings";
+import { UrlTooltipHost } from "./UrlTooltip";
 import {
   change,
   columns,
@@ -578,6 +579,7 @@ function App() {
       <Menu />
       {image && <Viewer />}
       {message && <div className="toast">{message}</div>}
+      <UrlTooltipHost />
     </main>
   );
 }

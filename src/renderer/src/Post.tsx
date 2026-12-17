@@ -17,8 +17,9 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { key, link, type Post, type Profile, type Source } from "../../shared";
+import { formatUrlDisplay, formatUrlTooltip, tokenizeRichText, truncatePostText } from "./richText";
 import { Button } from "./Settings";
 import {
   detail,
@@ -33,6 +34,7 @@ import {
   toast,
   useApp,
 } from "./state";
+import { hideUrlTooltip, isUrlTooltipTracking, scheduleUrlTooltip } from "./UrlTooltip";
 export const external = (url: string) => run({ type: "open", url });
 export function copy(t: string) {
   navigator.clipboard
@@ -83,25 +85,73 @@ function NoticeIcon({ text }: { text: string }) {
   if (/返信|リプライ|メンション|repli|mention/i.test(text)) return <MessageCircle className="blue" />;
   return <Bell className="muted" />;
 }
+function UrlLink({
+  url,
+  className = "inlineLink",
+  maxLength,
+  children,
+}: {
+  url: string;
+  className?: string;
+  maxLength?: number;
+  children?: ReactNode;
+}) {
+  const fullUrl = formatUrlTooltip(url);
+  return (
+    <button
+      className={className}
+      onPointerEnter={(e) =>
+        scheduleUrlTooltip(e.currentTarget, fullUrl, { pointerX: e.clientX, pointerY: e.clientY })
+      }
+      onPointerMove={(e) => {
+        if (!isUrlTooltipTracking(e.currentTarget)) {
+          scheduleUrlTooltip(e.currentTarget, fullUrl, { pointerX: e.clientX, pointerY: e.clientY });
+        }
+      }}
+      onPointerLeave={(e) => hideUrlTooltip(e.currentTarget)}
+      onFocus={(e) => {
+        if (e.currentTarget.matches(":focus-visible")) {
+          scheduleUrlTooltip(e.currentTarget, fullUrl, { immediate: true });
+        }
+      }}
+      onBlur={(e) => hideUrlTooltip(e.currentTarget)}
+      onClick={(e) => {
+        e.stopPropagation();
+        hideUrlTooltip();
+        external(url);
+      }}
+      onAuxClick={(e) => {
+        if (e.button === 1) {
+          e.stopPropagation();
+          hideUrlTooltip();
+          external(url);
+        }
+      }}
+    >
+      {children ?? formatUrlDisplay(url, { maxLength })}
+    </button>
+  );
+}
 function RichText({ text, account }: { text: string; account: string }) {
-  let i = 0;
+  let offset = 0;
   return (
     <>
-      {text.split(/(https?:\/\/[^\s]+|@[\w]+|#[\p{L}\p{N}_]+)/gu).map((part, n) => {
-        i += part.length;
-        if (!(n % 2)) return part;
+      {tokenizeRichText(text).map((token) => {
+        const start = offset;
+        offset += token.kind === "url" ? token.url.length : token.value.length;
+        if (token.kind === "text") return token.value;
+        if (token.kind === "url") return <UrlLink key={`${start}-url`} url={token.url} />;
         return (
           <button
-            key={i}
+            key={`${start}-${token.kind}`}
             className="inlineLink"
             onClick={(e) => {
               e.stopPropagation();
-              if (part.startsWith("@")) detail({ account, user: part.slice(1) });
-              else
-                external(part.startsWith("#") ? `https://x.com/search?q=${encodeURIComponent(part)}` : part);
+              if (token.kind === "mention") detail({ account, user: token.user });
+              else external(`https://x.com/search?q=${encodeURIComponent(token.value)}`);
             }}
           >
-            {part}
+            {token.value}
           </button>
         );
       })}
@@ -110,11 +160,11 @@ function RichText({ text, account }: { text: string; account: string }) {
 }
 function Body({ p, account }: { p: Post; account: string }) {
   const [more, expand] = useState(false);
-  const text = more ? p.text : p.text.slice(0, 300);
+  const view = more ? { text: p.text, truncated: false } : truncatePostText(p.text, 300);
   return (
     <div className="body">
-      <RichText text={text} account={account} />
-      {!more && p.text.length > 300 && (
+      <RichText text={view.text} account={account} />
+      {view.truncated && (
         <button
           className="inlineLink"
           onClick={(e) => {
@@ -302,16 +352,12 @@ export function Card({ p, account, quote = false }: { p: Post; account: string; 
             </div>
           )}
           {p.link && (
-            <button
-              className="preview"
-              onClick={(e) => {
-                e.stopPropagation();
-                external(p.link || "");
-              }}
-            >
+            <UrlLink url={p.link} className="preview" maxLength={Number.POSITIVE_INFINITY}>
               <ExternalLink />
-              {p.link}
-            </button>
+              <span className="previewText">
+                {formatUrlDisplay(p.link, { maxLength: Number.POSITIVE_INFINITY })}
+              </span>
+            </UrlLink>
           )}
           {p.quote && !quote && <Card p={p.quote} quote account={account} />}
           {!quote && p.stats && (
@@ -353,11 +399,13 @@ function thread(posts: Post[], root: string) {
   return result;
 }
 function ProfileCard({
+  account,
   value,
   fallback,
   user,
   loading,
 }: {
+  account: string;
   value?: Profile;
   fallback?: Post;
   user: string;
@@ -383,13 +431,13 @@ function ProfileCard({
           <p>@{user}</p>
         </div>
       </div>
-      {p?.bio && <div className="my-3 whitespace-pre-wrap">{p.bio}</div>}
-      {value?.location && <p>所在地　{value.location}</p>}
-      {value?.website && (
-        <button className="inlineLink" onClick={() => external(value.website ?? "")}>
-          {value.website}
-        </button>
+      {p?.bio && (
+        <div className="my-3 whitespace-pre-wrap">
+          <RichText text={p.bio} account={account} />
+        </div>
       )}
+      {value?.location && <p>所在地　{value.location}</p>}
+      {value?.website && <UrlLink url={value.website} className="inlineLink" />}
       {value?.joined && (
         <p>{new Date(value.joined).toLocaleDateString("ja-JP", { year: "numeric", month: "long" })}に登録</p>
       )}
@@ -449,7 +497,7 @@ export function DetailPanel() {
       </header>
       <div className="overflow-y-auto">
         {d.user ? (
-          <ProfileCard user={d.user} value={feed?.profile} fallback={fallback} loading={!!busy} />
+          <ProfileCard account={d.account} user={d.user} value={feed?.profile} fallback={fallback} loading={!!busy} />
         ) : (
           focal && <Card p={focal} account={d.account} />
         )}

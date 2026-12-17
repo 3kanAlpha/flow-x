@@ -210,7 +210,8 @@ async function run(a: Action): Promise<Result> {
             ? {
                 user: s.user,
                 name: s.user,
-                bio: "デモ用プロフィール",
+                bio: "デモ用プロフィール https://example.com/about-demo-profile-page #デモ @sky_walk",
+                website: "https://example.com/portfolio/2026/flow-reader-showcase",
                 followers: 120,
                 following: 65,
                 location: "東京",
