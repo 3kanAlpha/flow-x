@@ -23,20 +23,37 @@ function count(v: unknown) {
 }
 export function parseProfile(payload: unknown, expected: string): Profile | undefined {
   const data = obj(obj(payload).data);
-  const user = obj(obj(data.user ?? data.user_result).result);
+  let user = obj(obj(data.user ?? data.user_result ?? data.user_result_by_screen_name).result);
+  if (!Object.keys(user).length) {
+    for (const value of Object.values(data)) {
+      const candidate = obj(obj(value).result);
+      if (obj(candidate.core).screen_name || obj(candidate.legacy).screen_name) {
+        user = candidate;
+        break;
+      }
+    }
+  }
   const legacy = obj(user.legacy),
-    core = obj(user.core);
+    core = obj(user.core),
+    meta = obj(user.profile_metadata);
   const id = handle.safeParse(core.screen_name ?? legacy.screen_name).data;
   if (!id || id.toLowerCase() !== expected.toLowerCase()) return;
   const entity = obj(arr(obj(obj(legacy.entities).url).urls)[0]);
   const website = str(entity.expanded_url ?? legacy.url);
-  const pinned = str(arr(legacy.pinned_tweet_ids_str)[0]);
+  const pinnedList = [
+    ...arr(legacy.pinned_tweet_ids_str),
+    ...arr(user.pinned_tweet_ids_str),
+    ...arr(user.pinned_tweet_ids),
+    ...arr(meta.pinned_tweet_ids_str),
+    ...arr(meta.pinned_tweet_ids),
+  ];
+  const pinned = pinnedList.map((v) => (typeof v === "number" ? String(v) : str(v))).find((v) => /^\d+$/.test(v));
   return {
     user: id,
     name: str(core.name ?? legacy.name) || id,
     bio: str(legacy.description ?? obj(user.profile_bio).description),
     avatar: mediaURL(obj(user.avatar).image_url ?? legacy.profile_image_url_https),
-    banner: mediaURL(legacy.profile_banner_url),
+    banner: mediaURL(legacy.profile_banner_url ?? user.profile_banner_url),
     location: str(obj(user.location).location ?? legacy.location),
     website: /^https?:\/\//i.test(website) ? website : undefined,
     joined: Date.parse(str(core.created_at ?? legacy.created_at)) || undefined,
@@ -49,7 +66,7 @@ export function parseProfile(payload: unknown, expected: string): Profile | unde
       obj(user.verification).verified
     ),
     locked: !!(obj(user.privacy).protected ?? legacy.protected),
-    pinned: /^\d+$/.test(pinned) ? pinned : undefined,
+    pinned,
     fetched: Date.now(),
   };
 }
@@ -205,20 +222,49 @@ export function emptyNotifications(payload: unknown) {
     instructions.some((i) => Array.isArray(obj(i).entries) || Array.isArray(obj(obj(i).addEntries).entries))
   );
 }
-export function notification(text: string, id: string, time: number): Post {
+export function notification(
+  text: string,
+  id: string,
+  time: number,
+  extra?: { avatars?: string[]; link?: string },
+): Post {
   const hash = createHash("sha256")
     .update(id || text)
     .digest("hex")
     .slice(0, 24);
+  const avatars = extra?.avatars?.length ? extra.avatars : undefined;
   return {
     noticeOnly: true,
     id: `notice-${hash}`,
     user: "",
     name: "通知",
     text,
+    avatar: avatars?.[0],
+    avatars,
+    link: extra?.link,
     media: [],
     time: Number.isFinite(time) ? time : 0,
   };
+}
+function extractAvatars(root: unknown, max = 8) {
+  const urls = new Set<string>();
+  function scan(v: unknown, depth: number) {
+    if (depth > 12 || urls.size >= max || !v) return;
+    if (typeof v === "string") {
+      const safe = mediaURL(v);
+      if (safe && new URL(safe).pathname.startsWith("/profile_images/")) urls.add(safe);
+      return;
+    }
+    if (Array.isArray(v)) {
+      for (const item of v) scan(item, depth + 1);
+      return;
+    }
+    if (typeof v === "object") {
+      for (const value of Object.values(v as Record<string, unknown>)) scan(value, depth + 1);
+    }
+  }
+  scan(root, 0);
+  return [...urls];
 }
 function legacyNotifications(payload: unknown) {
   const objects = obj(obj(payload).globalObjects),
@@ -236,7 +282,16 @@ function legacyNotifications(payload: unknown) {
     const author = obj(users[str(tweet.user_id_str)]);
     const p = post({ legacy: tweet, core: { user_results: { result: { legacy: author } } } });
     if (p && message) result.push({ ...p, notice: message, time: Number(item.timestampMs) || p.time });
-    else if (message) result.push(notification(message, key, Number(item.timestampMs)));
+    else if (message) {
+      const fromAvatars = arr(template.fromUsers)
+        .map((entry) => {
+          const u = obj(obj(entry).user);
+          const uid = str(u.id_str ?? u.id);
+          return mediaURL(obj(users[uid]).profile_image_url_https);
+        })
+        .filter((url): url is string => !!url);
+      result.push(notification(message, key, Number(item.timestampMs), { avatars: fromAvatars }));
+    }
   }
   const notified = new Set(result.map((p) => p.id));
   for (const value of Object.values(tweets)) {
@@ -249,10 +304,10 @@ function legacyNotifications(payload: unknown) {
 }
 export function parse(payload: unknown) {
   const found = new Map<string, Post>();
-  function visit(v: unknown, depth: number, ad = false) {
+  function visit(v: unknown, depth: number, ad = false, pinned = false) {
     if (depth > 35 || !v || typeof v !== "object") return;
     if (Array.isArray(v)) {
-      for (const entry of v) visit(entry, depth + 1, ad);
+      for (const entry of v) visit(entry, depth + 1, ad, pinned);
       return;
     }
     const o = v as Record<string, unknown>;
@@ -261,6 +316,11 @@ export function parse(payload: unknown) {
       !!o.promotedMetadata ||
       !!o.promoted_metadata ||
       /^promoted[-_]/i.test(str(o.entryId ?? o.entry_id));
+    const isPinned =
+      pinned ||
+      o.type === "TimelinePinEntry" ||
+      o.__typename === "TimelinePinEntry" ||
+      /^pin[-_]/i.test(str(o.entryId ?? o.entry_id));
     if (o.itemType === "TimelineNotification" || o.__typename === "TimelineNotification") {
       const inner = obj(o.notification);
       const text =
@@ -271,25 +331,27 @@ export function parse(payload: unknown) {
         str(obj(o.richMessage).text) ||
         str(obj(o.rich_message).text);
       if (text) {
+        const avatars = extractAvatars(o);
         const n = notification(
           text,
           str(o.id || inner.id),
           Number(o.timestampMs ?? o.timestamp_ms ?? inner.timestampMs ?? inner.timestamp_ms),
+          { avatars },
         );
         found.set(n.id, n);
       }
     }
     if (o.__typename === "Tweet" || o.__typename === "TweetWithVisibilityResults") {
       const p = post(o);
-      if (p) found.set(p.id, { ...p, ad: promoted });
+      if (p) found.set(p.id, { ...p, ad: promoted, pinned: isPinned || undefined });
       return;
     }
     if (o.tweet_results || o.tweetResult) {
       const p = post(obj(o.tweet_results ?? o.tweetResult).result);
-      if (p) found.set(p.id, { ...p, ad: promoted });
+      if (p) found.set(p.id, { ...p, ad: promoted, pinned: isPinned || undefined });
       return;
     }
-    for (const item of Object.values(o)) visit(item, depth + 1, promoted);
+    for (const item of Object.values(o)) visit(item, depth + 1, promoted, isPinned);
   }
   visit(payload, 0);
   for (const p of legacyNotifications(payload)) found.set(p.id, p);
@@ -306,8 +368,43 @@ export function incomplete(p: Post) {
     p.stats?.slice(0, 3).every((n) => n === "–")
   );
 }
-export function merge(current: Post[], next: Post[]) {
-  const byId = new Map(current.map((p) => [p.id, p]));
+export type MergeStrategy = "time" | "prepend" | "append";
+function combinePost(old: Post | undefined, incoming: Post): Post {
+  if (!old) return incoming;
+  if (incoming.noticeOnly && old.noticeOnly) {
+    const avatars = incoming.avatars?.length ? incoming.avatars : old.avatars;
+    return {
+      ...incoming,
+      cachedAt: old.cachedAt ?? incoming.cachedAt,
+      time: incoming.time || old.time,
+      avatar: incoming.avatar ?? avatars?.[0] ?? old.avatar,
+      avatars,
+      link: incoming.link ?? old.link,
+    };
+  }
+  if (incoming.visibleOnly && !old.visibleOnly) {
+    const stats = old.stats?.map((n, i) => (n === "–" ? (incoming.stats?.[i] ?? n) : n)) ?? incoming.stats;
+    return { ...old, stats, ad: old.ad || incoming.ad, pinned: incoming.pinned ?? old.pinned };
+  }
+  // 通常の応答で画像や数値が省略されていれば、画面から取得済みの情報で補う。
+  if (old.visibleOnly) {
+    const stats = incoming.stats?.map((n, i) => (n === "–" ? (old.stats?.[i] ?? n) : n)) ?? old.stats;
+    return {
+      ...incoming,
+      cachedAt: old.cachedAt ?? incoming.cachedAt,
+      stats,
+      ad: old.ad || incoming.ad,
+      pinned: incoming.pinned ?? old.pinned,
+      media: incoming.media.length ? incoming.media : old.media,
+    };
+  }
+  return { ...incoming, cachedAt: old.cachedAt ?? incoming.cachedAt };
+}
+export function merge(current: Post[], next: Post[], strategy: MergeStrategy = "time") {
+  const hasNewPinned = next.some((p) => p.pinned);
+  const byId = new Map(
+    current.map((p) => [p.id, hasNewPinned && p.pinned ? { ...p, pinned: undefined } : p]),
+  );
   const compactNotice = (text: string) =>
     text
       .split(/\r?\n/)
@@ -316,6 +413,8 @@ export function merge(current: Post[], next: Post[]) {
       .join("")
       .replace(/[·・]\s*(?:(?:\d{4}年)?\d{1,2}月\d{1,2}日|\d+\s*(?:秒前?|分前?|時間前?|日前?|[smhd])|[A-Za-z]{3}\s+\d{1,2}(?:,\s*\d{4})?)?/gi, "")
       .replace(/\s+/g, "");
+  const nextOrder: string[] = [];
+  const nextSeen = new Set<string>();
   for (const post of next) {
     // 同じ投稿が生テキストの仮通知(noticeOnly)として残っていた場合は構造化済みの投稿に置き換える。
     if (!post.noticeOnly && post.user && post.text) {
@@ -329,29 +428,41 @@ export function merge(current: Post[], next: Post[]) {
           byId.delete(id);
       }
     }
-    // 改行や末尾時刻の差だけでIDが変わった旧形式のnoticeOnlyを新しい整形済みnoticeOnlyで置き換える。
+    // 改行や末尾時刻の差だけでIDが変わった旧形式のnoticeOnlyを新しい整形済みnoticeOnlyで置き換え、アイコン等のメタ情報を引き継ぐ。
+    let merged = post;
     if (post.noticeOnly && post.text) {
       const sig = compactNotice(post.text);
       for (const [id, existing] of byId) {
-        if (id !== post.id && existing.noticeOnly && compactNotice(existing.text) === sig) byId.delete(id);
+        if (id !== post.id && existing.noticeOnly && compactNotice(existing.text) === sig) {
+          merged = combinePost(existing, merged);
+          byId.delete(id);
+        }
       }
     }
-    const old = byId.get(post.id);
-    if (old && post.visibleOnly && !old.visibleOnly) {
-      const stats = old.stats?.map((n, i) => (n === "–" ? (post.stats?.[i] ?? n) : n)) ?? post.stats;
-      byId.set(post.id, { ...old, stats, ad: old.ad || post.ad });
-      continue;
+    byId.set(merged.id, combinePost(byId.get(merged.id), merged));
+    if (!nextSeen.has(merged.id)) {
+      nextSeen.add(merged.id);
+      nextOrder.push(merged.id);
     }
-    // 通常の応答で画像や数値が省略されていれば、画面から取得済みの情報で補う。
-    if (old?.visibleOnly) {
-      const stats = post.stats?.map((n, i) => (n === "–" ? (old.stats?.[i] ?? n) : n)) ?? old.stats;
-      byId.set(post.id, {
-        ...post,
-        stats,
-        ad: old.ad || post.ad,
-        media: post.media.length ? post.media : old.media,
-      });
-    } else byId.set(post.id, post);
   }
-  return [...byId.values()].sort((a, b) => b.time - a.time).slice(0, 2000);
+  if (strategy === "time") return [...byId.values()].sort((a, b) => b.time - a.time).slice(0, 2000);
+  const currentOrder: string[] = [];
+  const currentSeen = new Set<string>();
+  for (const item of current) {
+    if (byId.has(item.id) && !currentSeen.has(item.id)) {
+      currentSeen.add(item.id);
+      currentOrder.push(item.id);
+    }
+  }
+  const orderedIds =
+    strategy === "prepend"
+      ? [...nextOrder, ...currentOrder.filter((id) => !nextSeen.has(id))]
+      : [...currentOrder, ...nextOrder.filter((id) => !currentSeen.has(id))];
+  const ordered: Post[] = [];
+  for (const id of orderedIds) {
+    const item = byId.get(id);
+    if (item) ordered.push(item);
+    if (ordered.length >= 2000) break;
+  }
+  return ordered;
 }

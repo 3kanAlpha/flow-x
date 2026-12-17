@@ -25,9 +25,13 @@ import {
   columns,
   detail,
   get,
+  hydrateColumn,
+  inspectSource,
   load,
   matcher,
   receive,
+  refreshWorkspace,
+  reloginAndRefresh,
   run,
   save,
   set,
@@ -39,7 +43,10 @@ import "./style.css";
 const modal = (modal: string) => set({ modal });
 function Timeline({ col: c }: { col: Column }) {
   const { config, focus, mock } = useApp();
-  const feed = useApp((s) => s.feeds[key(c)]);
+  const feedKey = key(c);
+  const feed = useApp((s) => s.feeds[feedKey]);
+  const busy = useApp((s) => s.loading[feedKey]);
+  const stopped = useApp((s) => !!s.moreStopped[feedKey]);
   const account = config.accounts.find((a) => a.id === c.account);
   const { attributes, listeners, setNodeRef, transform, transition } = useSortable({ id: c.id });
   const ref = useRef<HTMLDivElement>(null);
@@ -95,11 +102,11 @@ function Timeline({ col: c }: { col: Column }) {
         mark(p?.read ?? "");
       }
     });
-    load(c);
+    void hydrateColumn(c);
     return () => {
       alive = false;
     };
-  }, [account?.id, key(c)]);
+  }, [account?.id, feedKey]);
   useEffect(() => {
     if (!position || !rows.length || ready.current) return;
     ready.current = true;
@@ -126,7 +133,20 @@ function Timeline({ col: c }: { col: Column }) {
     const top = virtual.getVirtualItems().find((v) => v.end > el.scrollTop);
     if (top && rows[top.index])
       remember({ ...position, top: rows[top.index].id, offset: el.scrollTop - top.start });
-    if (mock && el.scrollHeight - el.scrollTop - el.clientHeight < 350 && data.length < 2000) load(c, "more");
+    const blocked =
+      feed?.errorCode === "auth" ||
+      feed?.errorCode === "challenge" ||
+      (feed?.errorCode === "rate_limit" && (feed.retryAt ?? 0) > Date.now());
+    if (
+      !busy &&
+      !stopped &&
+      !blocked &&
+      rows.length > 0 &&
+      data.length < 2000 &&
+      el.scrollHeight - el.scrollTop - el.clientHeight < 350
+    ) {
+      void load(c, "more");
+    }
   }
   useEffect(() => {
     if (!active) return;
@@ -191,8 +211,8 @@ function Timeline({ col: c }: { col: Column }) {
           <small>{account ? `@${account.handle}` : "アカウント未設定"}</small>
         </div>
         {account && (
-          <Button title="更新" click={() => load(c, "refresh")}>
-            <RefreshCw />
+          <Button title="更新" disabled={!!busy} click={() => load(c, "refresh")}>
+            <RefreshCw className={busy === "refresh" ? "spin" : ""} />
           </Button>
         )}
         <Button title="カラム設定" click={() => modal(c.id)}>
@@ -202,7 +222,11 @@ function Timeline({ col: c }: { col: Column }) {
       {account && (
         <div className="sub">
           <span className="grow">
-            {feed?.updated ? `${new Date(feed.updated).toLocaleTimeString()} 更新` : "未取得"}
+            {busy === "refresh"
+              ? "更新中…"
+              : feed?.updated
+                ? `${new Date(feed.updated).toLocaleTimeString()} 更新`
+                : "未取得"}
           </span>
           <Button
             title="既読位置へ"
@@ -221,7 +245,23 @@ function Timeline({ col: c }: { col: Column }) {
       {account && c.user && (
         <button onClick={() => detail({ account: c.account, user: c.user })}>@{c.user} のプロフィール</button>
       )}
-      {feed?.error && <p className="warning">{feed.error}</p>}
+      {feed?.error && (
+        <div className="warningBox">
+          <p className="warning">{feed.error}</p>
+          <div className="warningActions">
+            {feed.errorCode === "auth" ? (
+              <button disabled={!!busy} onClick={() => reloginAndRefresh(c.account, c)}>
+                再ログイン
+              </button>
+            ) : (
+              <button disabled={!!busy} onClick={() => load(c, "refresh")}>
+                再試行
+              </button>
+            )}
+            {!mock && <button onClick={() => inspectSource(c)}>X画面で確認</button>}
+          </div>
+        </div>
+      )}
       {count > 0 && (
         <button className="new" onClick={latest}>
           ↑ 新着 {count} 件
@@ -240,7 +280,9 @@ function Timeline({ col: c }: { col: Column }) {
                   ? "表示できる投稿はありません。"
                   : "まだ投稿を読み込んでいません"}
           </p>
-          <button onClick={() => load(c, "refresh")}>{mock ? "更新" : "Xで読み込む"}</button>
+          <button disabled={!!busy} onClick={() => load(c, "refresh")}>
+            {busy ? "読み込み中…" : "読み込む"}
+          </button>
         </div>
       ) : null}
       <div ref={ref} className="scroll" onScroll={scroll}>
@@ -262,9 +304,14 @@ function Timeline({ col: c }: { col: Column }) {
             );
           })}
         </div>
-        {!mock && !!rows.length && (
-          <button className="w-full" onClick={() => load(c, "more")}>
-            Xで続きを表示
+        {busy === "more" && (
+          <div className="moreStatus">
+            <RefreshCw className="spin" /> 読み込み中…
+          </div>
+        )}
+        {!busy && stopped && !!rows.length && data.length < 2000 && (
+          <button className="loadMore" onClick={() => load(c, "more", { manual: true })}>
+            さらに読み込む
           </button>
         )}
       </div>
@@ -297,7 +344,7 @@ function Timeline({ col: c }: { col: Column }) {
   );
 }
 function App() {
-  const { config: c, mock, message, index, image } = useApp();
+  const { config: c, mock, message, index, image, loading } = useApp();
   const w = workspace(c);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   useEffect(() => {
@@ -333,17 +380,11 @@ function App() {
   }, []);
   useEffect(() => {
     if (!w.columns.some((x) => x.id === get().focus)) set({ focus: w.columns[0]?.id ?? "" });
-    if (!mock) return;
-    const interval = setInterval(() => {
-      const seen = new Set<string>();
-      for (const col of w.columns)
-        if (col.mode !== "手動" && !seen.has(key(col)) && c.accounts.some((a) => a.id === col.account)) {
-          seen.add(key(col));
-          load(col, "refresh");
-        }
-    }, 60000);
-    return () => clearInterval(interval);
-  }, [w, c.accounts, mock]);
+  }, [w]);
+  const canRefreshAll = w.columns.some(
+    (col) => col.mode !== "手動" && c.accounts.some((a) => a.id === col.account),
+  );
+  const refreshingAny = w.columns.some((col) => loading[key(col)] === "refresh");
   const style = {
     "--blue": c.accent,
     "--radius": `${c.radius}px`,
@@ -399,6 +440,16 @@ function App() {
             <Settings2 />
           </Button>
           <span className="grow" />
+          {w.columns.length > 0 && (
+            <button
+              className="topBtn"
+              disabled={!canRefreshAll || refreshingAny}
+              onClick={refreshWorkspace}
+            >
+              <RefreshCw className={refreshingAny ? "spin" : ""} />
+              すべて更新
+            </button>
+          )}
           {mock && <span className="demo">デモ環境</span>}
           <span className="muted">{w.columns.length} カラム</span>
         </div>

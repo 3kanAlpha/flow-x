@@ -17,6 +17,8 @@ import { z } from "zod";
 import {
   type Account,
   type Action,
+  type Feed,
+  type FeedErrorCode,
   key,
   type Post,
   type Profile,
@@ -25,9 +27,9 @@ import {
   source,
 } from "../shared";
 import { samples } from "./mock";
-import { mediaURL, merge } from "./posts";
+import { type MergeStrategy, mediaURL, merge } from "./posts";
 import { Store } from "./store";
-import { login, observe, partition, windows } from "./x";
+import { closeAccount, closeHidden, destroyAll, fetchFeed, login, observe, partition, windows } from "./x";
 
 declare const __MOCK__: boolean;
 const mock = __MOCK__ || (!app.isPackaged && process.env.FLOW_TEST_MOCK === "1");
@@ -87,7 +89,7 @@ async function run(a: Action): Promise<Result> {
     case "remove": {
       const id = z.uuid().parse(a.id);
       if (!accounts.has(id)) throw Error();
-      windows.get(id)?.destroy();
+      closeAccount(id);
       if (!mock) {
         const ses = partition(id);
         await ses.clearStorageData();
@@ -100,7 +102,8 @@ async function run(a: Action): Promise<Result> {
     }
     case "read":
     case "refresh":
-    case "more": {
+    case "more":
+    case "inspect": {
       const s = source.parse(a.source),
         account = accounts.get(s.account);
       if (!account) return { error: "アカウント未設定" };
@@ -109,19 +112,30 @@ async function run(a: Action): Promise<Result> {
       const k = key(s),
         feed = store.get(k);
       if (a.type === "read" && (!mock || feed.updated)) return { feed };
-      function receive(posts: Post[], error?: string, profile?: Profile) {
+      const preserveOrder = !s.post && (s.kind === "おすすめ" || s.kind === "フォロー中");
+      const strategy: MergeStrategy = preserveOrder ? (a.type === "more" ? "append" : "prepend") : "time";
+      function receive(
+        posts: Post[],
+        error?: string,
+        profile?: Profile,
+        meta?: { errorCode?: FeedErrorCode; retryAt?: number; keepUpdated?: boolean },
+      ) {
         if (!accounts.has(s.account)) return;
         const old = store.get(k);
-        const next = {
+        const next: Feed = {
           profile: profile ?? old.profile,
-          posts: merge(old.posts, posts),
-          updated: error ? old.updated : Date.now(),
+          posts: error ? old.posts : merge(old.posts, posts, strategy),
+          updated: error ? old.updated : meta?.keepUpdated && old.updated ? old.updated : Date.now(),
           error,
+          errorCode: error ? meta?.errorCode : undefined,
+          retryAt: error ? meta?.retryAt : undefined,
         };
         store.put(k, next);
         if (!app.isPackaged) console.info("Flow: posts", posts.length, "error", !!error);
         if (!main.isDestroyed()) main.webContents.send("feed", k, next);
         if (
+          !error &&
+          !meta?.keepUpdated &&
           store.config.accounts.find((x) => x.id === s.account)?.notify &&
           s.kind === "通知" &&
           old.updated &&
@@ -130,6 +144,7 @@ async function run(a: Action): Promise<Result> {
           new Notification({ title: "Flow", body: `@${account?.handle} に新しい通知があります` }).show();
       }
       if (mock) {
+        if (a.type === "inspect") return { feed };
         const more = a.type === "more";
         receive(
           samples(
@@ -149,15 +164,29 @@ async function run(a: Action): Promise<Result> {
                 fetched: Date.now(),
               }
             : undefined,
+          { keepUpdated: more },
         );
         return { feed: store.get(k) };
       }
-      if (windows.has(s.account)) {
-        windows.get(s.account)?.focus();
-        return { error: "このアカウントのX画面を閉じてから再試行してください。" };
+      if (a.type === "inspect") {
+        if (windows.has(s.account)) {
+          windows.get(s.account)?.focus();
+          return { error: "このアカウントのX画面を閉じてから再試行してください。" };
+        }
+        await observe(s, account.handle, (posts, error, profile) => receive(posts, error, profile));
+        return { feed: store.get(k) };
       }
-      await observe(s, account.handle, receive);
-      return { feed: store.get(k) };
+      if (a.type === "read") return { feed };
+      const res = await fetchFeed(s, account.handle, a.type, {
+        existingIds: new Set(feed.posts.map((p) => p.id)),
+        manual: a.manual,
+      });
+      receive(res.posts, res.error, res.profile, {
+        errorCode: res.errorCode,
+        retryAt: res.retryAt,
+        keepUpdated: a.type === "more",
+      });
+      return { feed: store.get(k), moreStopped: res.moreStopped };
     }
     case "position":
       return {
@@ -213,7 +242,7 @@ async function run(a: Action): Promise<Result> {
 }
 app.on("before-quit", () => {
   quitting = true;
-  for (const win of windows.values()) if (!win.isDestroyed()) win.destroy();
+  destroyAll();
 });
 app.on("second-instance", () => main?.show());
 app
@@ -263,6 +292,7 @@ app
       writeFileSync(path, JSON.stringify(main.getNormalBounds()));
       if (!quitting && store.config.tray) {
         e.preventDefault();
+        closeHidden();
         main.hide();
       } else if (!quitting) {
         e.preventDefault();

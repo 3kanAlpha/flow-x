@@ -12,6 +12,7 @@ import {
   Heart,
   LockKeyhole,
   MessageCircle,
+  RefreshCw,
   Repeat2,
   UserPlus,
   X,
@@ -19,7 +20,19 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { key, link, type Post, type Profile, type Source } from "../../shared";
 import { Button } from "./Settings";
-import { detail, get, load, run, save, set, toast, useApp } from "./state";
+import {
+  detail,
+  get,
+  hydrateDetail,
+  inspectSource,
+  load,
+  reloginAndRefresh,
+  run,
+  save,
+  set,
+  toast,
+  useApp,
+} from "./state";
 export const external = (url: string) => run({ type: "open", url });
 export function copy(t: string) {
   navigator.clipboard
@@ -339,7 +352,17 @@ function thread(posts: Post[], root: string) {
   visit(root, 0);
   return result;
 }
-function ProfileCard({ value, fallback, user }: { value?: Profile; fallback?: Post; user: string }) {
+function ProfileCard({
+  value,
+  fallback,
+  user,
+  loading,
+}: {
+  value?: Profile;
+  fallback?: Post;
+  user: string;
+  loading?: boolean;
+}) {
   const p = value ?? fallback;
   function photo(url: string, alt: string, css: string) {
     return (
@@ -384,13 +407,13 @@ function ProfileCard({ value, fallback, user }: { value?: Profile; fallback?: Po
           )}
         </div>
       ) : (
-        <small>「Xで読み込む」でプロフィールを取得できます。</small>
+        <small>{loading ? "プロフィールを読み込み中です…" : "「更新」でプロフィールを取得できます。"}</small>
       )}
     </section>
   );
 }
 export function DetailPanel() {
-  const { history, index, feeds, config, mock } = useApp();
+  const { history, index, feeds, loading, config, mock } = useApp();
   const d = history[index];
   const s: Source = {
     account: d.account,
@@ -398,13 +421,17 @@ export function DetailPanel() {
     kind: "ユーザー",
     post: d.user ? undefined : d.post?.id,
   };
-  const feed = feeds[key(s)];
+  const k = key(s);
+  const feed = feeds[k];
+  const busy = loading[k];
   useEffect(() => {
-    load(s);
-  }, [key(s)]);
+    void hydrateDetail(s);
+  }, [k]);
   const fallback = d.post ?? feed?.posts.find((p) => p.user.toLowerCase() === d.user?.toLowerCase());
-  const pinned =
-    d.user && feed?.profile?.pinned ? feed.posts.find((p) => p.id === feed.profile?.pinned) : undefined;
+  const pinned = d.user
+    ? (feed?.profile?.pinned ? feed.posts.find((p) => p.id === feed.profile?.pinned) : undefined) ??
+      feed?.posts.find((p) => p.pinned)
+    : undefined;
   const focal = feed?.posts.find((p) => p.id === d.post?.id) ?? d.post;
   return (
     <aside className="detail">
@@ -422,15 +449,38 @@ export function DetailPanel() {
       </header>
       <div className="overflow-y-auto">
         {d.user ? (
-          <ProfileCard user={d.user} value={feed?.profile} fallback={fallback} />
+          <ProfileCard user={d.user} value={feed?.profile} fallback={fallback} loading={!!busy} />
         ) : (
           focal && <Card p={focal} account={d.account} />
         )}
         <div className="sub">
-          {d.user ? "投稿" : "返信"} · @{config.accounts.find((a) => a.id === d.account)?.handle}
-          {!mock && <button onClick={() => load(s, "refresh")}>Xで読み込む</button>}
+          <span className="grow">
+            {d.user ? "投稿" : "返信"} · @{config.accounts.find((a) => a.id === d.account)?.handle}
+          </span>
+          {!mock && (
+            <button disabled={!!busy} onClick={() => load(s, "refresh")}>
+              <RefreshCw className={busy ? "spin" : ""} />
+              {busy ? "読み込み中…" : "更新"}
+            </button>
+          )}
         </div>
-        {feed?.error && <p>{feed.error}</p>}
+        {feed?.error && (
+          <div className="warningBox">
+            <p className="warning">{feed.error}</p>
+            <div className="warningActions">
+              {feed.errorCode === "auth" ? (
+                <button disabled={!!busy} onClick={() => reloginAndRefresh(d.account, s)}>
+                  再ログイン
+                </button>
+              ) : (
+                <button disabled={!!busy} onClick={() => load(s, "refresh")}>
+                  再試行
+                </button>
+              )}
+              {!mock && <button onClick={() => inspectSource(s)}>X画面で確認</button>}
+            </div>
+          </div>
+        )}
         {pinned && (
           <>
             <div className="sub">固定ポスト</div>
@@ -483,7 +533,7 @@ export function Menu() {
             <button
               key={a.id}
               onClick={() => {
-                externalAccount(a.id, p);
+                detail({ account: a.id, post: p });
               }}
             >
               @{a.handle} で閲覧
@@ -510,10 +560,6 @@ export function Menu() {
       </div>
     </div>
   );
-}
-function externalAccount(account: string, p: Post) {
-  const source: Source = { account, kind: "ユーザー", user: "", post: p.id };
-  load(source, "refresh");
 }
 export function Viewer() {
   const image = useApp((s) => s.image);

@@ -101,6 +101,7 @@ export type Post = {
   notice?: string;
   noticeOnly?: boolean;
   visibleOnly?: boolean;
+  pinned?: boolean;
   ad?: boolean;
   bio?: string;
   link?: string;
@@ -115,7 +116,15 @@ export type Profile = Pick<Post, "user" | "name" | "avatar" | "verified" | "lock
   pinned?: string;
   fetched: number;
 };
-export type Feed = { profile?: Profile; posts: Post[]; updated: number; error?: string };
+export type FeedErrorCode = "auth" | "challenge" | "rate_limit" | "network" | "unknown";
+export type Feed = {
+  profile?: Profile;
+  posts: Post[];
+  updated: number;
+  error?: string;
+  errorCode?: FeedErrorCode;
+  retryAt?: number;
+};
 export type Position = { top: string; read: string; offset: number };
 export function key(s: Source) {
   return [s.account, s.kind === "自分の投稿" ? "ユーザー" : s.kind, s.user.toLowerCase(), s.post || ""].join(
@@ -128,7 +137,7 @@ export type Action =
   | { type: "save"; config: Config }
   | { type: "login"; id?: string }
   | { type: "remove"; id: string }
-  | { type: "read" | "refresh" | "more"; source: Source }
+  | { type: "read" | "refresh" | "more" | "inspect"; source: Source; manual?: boolean }
   | { type: "position"; id: string; value?: Position }
   | { type: "open" | "copyImage" | "saveImage"; url: string }
   | { type: "clear" | "export" | "import" | "quit" };
@@ -138,6 +147,7 @@ export type Result = {
   account?: Account;
   feed?: Feed;
   position?: Position;
+  moreStopped?: boolean;
   error?: string;
 };
 export type Bridge = {

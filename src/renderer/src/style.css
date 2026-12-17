@@ -557,8 +557,60 @@ summary {
   color: #f27b7b;
 }
 .warning {
-  padding: 10px;
+  padding: 0;
   font-size: 12px;
+}
+.warningBox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, #f27b7b 8%, var(--panel));
+}
+.warningActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.warningActions button {
+  padding: 4px 9px;
+  font-size: 12px;
+}
+.topBtn {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.topBtn svg {
+  width: 14px;
+  height: 14px;
+}
+.moreStatus {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.moreStatus svg {
+  width: 14px;
+  height: 14px;
+}
+.loadMore {
+  width: calc(100% - 16px);
+  margin: 8px;
+  padding: 7px 12px;
+  font-size: 12px;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spin {
+  animation: spin 0.9s linear infinite;
 }
 .back {
   background: transparent;

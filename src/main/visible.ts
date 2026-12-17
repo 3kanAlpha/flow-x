@@ -77,9 +77,244 @@ const statsHelper = String.raw`
   }
 `;
 
+const avatarHelper = String.raw`
+  const profileImgRe=/https:\/\/pbs\.twimg\.com\/profile_images\/[^\s"')]+/g
+  function readAvatars(card,limit){
+   const urls=new Set()
+   for(const img of card.querySelectorAll('img[src^="https://pbs.twimg.com/profile_images/"]')){
+    if(img.src)urls.add(img.src)
+    if(urls.size>=limit)return Array.from(urls)
+   }
+   for(const el of card.querySelectorAll('[style*="profile_images"]')){
+    const style=el.getAttribute('style')||''
+    for(const m of style.matchAll(profileImgRe)){
+     urls.add(m[0])
+     if(urls.size>=limit)return Array.from(urls)
+    }
+   }
+   return Array.from(urls)
+  }
+`;
+
 // ユーザーが開いたホーム・プロフィール内の表示済み投稿に限定し、クリックやスクロールは行わない。
 export const visibleScript = String.raw`(()=>{
  ${statsHelper}
+ ${avatarHelper}
+ const dateToken='(?:(?:\\d{4}年)?\\d{1,2}月\\d{1,2}日|\\d+\\s*(?:秒前?|分前?|時間前?|日前?|[smhd])|[A-Za-z]{3}\\s+\\d{1,2}(?:,\\s*\\d{4})?)'
+ const dateLine=new RegExp('^'+dateToken+'$','i')
+ const dateEndRe=new RegExp('^'+dateToken+'\\s*$','i')
+ const dateAfterDotRe=new RegExp('[·・]\\s*('+dateToken+')\\s*$','i')
+ const pinnedRe=/^(?:固定|固定済み|固定されたポスト|固定されたツイート|Pinned|Pinned post|Pinned Tweet)$/i
+ const excludeSel='button,[role="button"],[role="group"],[data-testid="User-Name"],[data-testid="UserName"],[data-testid="socialContext"],time'
+ function isAtHeaderLine(line,user){
+  const lower=line.toLowerCase()
+  const at='@'+user.toLowerCase()
+  const idx=lower.indexOf(at)
+  if(idx<0)return false
+  const after=line.slice(idx+at.length)
+  if(after&&!/^[\s·・]/.test(after))return false
+  const rest=after.replace(/^[·・\s]+/,'').replace(dateEndRe,'').trim()
+  return rest===''
+ }
+ function isHeaderLine(line,name,user){
+  let rest=line.trim()
+  if(!rest)return true
+  if(isAtHeaderLine(rest,user))return true
+  if(name&&rest.startsWith(name))rest=rest.slice(name.length).trim()
+  const at='@'+user
+  if(rest.toLowerCase().startsWith(at.toLowerCase())){
+   const after=rest.slice(at.length)
+   if(!after||/^[\s·・]/.test(after))rest=after.trim()
+  }
+  rest=rest.replace(/^[·・\s]+/,'').replace(dateEndRe,'').trim()
+  return rest===''
+ }
+ function inEl(el,container){return !!(container&&(el===container||container.contains(el)))}
+ function hasOtherStatusLink(el,outerId){
+  return Array.from(el.querySelectorAll('a[href*="/status/"]')).some(a=>{
+   if(a.origin!=='https://x.com')return false
+   const m=a.pathname.match(/^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)(?:\/|$)/)
+   return !!(m&&m[2]!==outerId)
+  })
+ }
+ function hasQuoteIdentity(el,outerId,outerAvatar,outerAuthor,outerTime){
+  const hasSecondAvatar=Array.from(el.querySelectorAll('img[src^="https://pbs.twimg.com/profile_images/"],[style*="profile_images"]')).some(node=>node!==outerAvatar&&!inEl(outerAvatar,node))
+  const hasSecondAuthor=Array.from(el.querySelectorAll('[data-testid="User-Name"],[data-testid="UserName"]')).some(u=>u!==outerAuthor)
+  const textLines=(el.innerText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
+  const hasHeaderHandle=textLines.slice(0,4).some(l=>/@[A-Za-z0-9_]{1,15}(?:$|\s|[·・])/.test(l))
+  if(hasOtherStatusLink(el,outerId)&&(hasSecondAvatar||hasSecondAuthor||hasHeaderHandle))return true
+  const hasSecondTime=Array.from(el.querySelectorAll('time')).some(t=>t!==outerTime)||textLines.slice(0,4).some(l=>dateLine.test(l)||new RegExp('[·・]\\s*'+dateToken,'i').test(l))
+  return (hasSecondAvatar||hasSecondAuthor)&&hasSecondTime
+ }
+ function findQuoteEl(card,outerLink,outerId){
+  const outerAvatar=card.querySelector('img[src^="https://pbs.twimg.com/profile_images/"],[style*="profile_images"]')
+  const outerAuthor=card.querySelector('[data-testid="User-Name"],[data-testid="UserName"]')
+  const outerTime=card.querySelector('time')
+  const groups=Array.from(card.querySelectorAll('[role="group"]'))
+  const outerGroup=groups[groups.length-1]||null
+  const invalid=box=>!box||box===card||inEl(outerLink,box)||inEl(outerAvatar,box)||inEl(outerAuthor,box)||inEl(outerTime,box)||inEl(outerGroup,box)
+
+  for(const nested of card.querySelectorAll('article,[role="article"],[data-testid="tweet"]')){
+   if(!invalid(nested)&&hasQuoteIdentity(nested,outerId,outerAvatar,outerAuthor,outerTime))return nested
+  }
+  for(const box of card.querySelectorAll('[role="link"]')){
+   if(!invalid(box)&&hasQuoteIdentity(box,outerId,outerAvatar,outerAuthor,outerTime))return box
+  }
+  // 同一ユーザーの自己引用を含め、外側とは別のステータスIDリンクから引用枠を特定する。
+  const otherLink=Array.from(card.querySelectorAll('a[href*="/status/"]')).find(a=>{
+   if(a===outerLink||a.origin!=='https://x.com')return false
+   const m=a.pathname.match(/^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)(?:\/|$)/)
+   return !!(m&&m[2]!==outerId)
+  })
+  if(otherLink){
+   let node=otherLink.parentElement
+   let candidate=null
+   while(node&&node!==card){
+    if(invalid(node))break
+    candidate=node
+    if(node.matches('[role="link"],[role="article"],article'))break
+    node=node.parentElement
+   }
+   if(candidate&&hasQuoteIdentity(candidate,outerId,outerAvatar,outerAuthor,outerTime))return candidate
+  }
+  return null
+ }
+ function readName(container,user,skip){
+  const author=Array.from(container.querySelectorAll('[data-testid="User-Name"],[data-testid="UserName"]')).find(el=>!inEl(el,skip))
+  if(author){
+   const first=(author.innerText||'').split('\n')[0]?.trim()
+   if(first&&!first.startsWith('@'))return first
+  }
+  const link=Array.from(container.querySelectorAll('a')).find(a=>!inEl(a,skip)&&a.pathname.toLowerCase()==='/'+user.toLowerCase()&&a.innerText.trim()&&!a.innerText.trim().startsWith('@'))
+  if(link){
+   const first=(link.innerText||'').split('\n')[0]?.trim()
+   if(first&&!first.startsWith('@'))return first
+  }
+  // a[href="/user"] が無い引用カード等では、先頭付近の @ID 行やその直前テキストから表示名を補完する。
+  const rawLines=(container.innerText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean).slice(0,6)
+  const at='@'+user.toLowerCase()
+  const atIdx=rawLines.findIndex(l=>isAtHeaderLine(l,user))
+  if(atIdx>=0){
+   const beforeAt=rawLines[atIdx].slice(0,rawLines[atIdx].toLowerCase().indexOf(at)).trim()
+   if(beforeAt)return beforeAt
+   for(let i=atIdx-1;i>=0;i--){
+    const prev=rawLines[i]
+    if(prev&&!prev.startsWith('@')&&!pinnedRe.test(prev)&&!/(?:リポスト|リツイート|reposted|retweeted)/i.test(prev))return prev
+   }
+  }
+  return user
+ }
+ function readBody(container,name,user,skip){
+  const tweetText=Array.from(container.querySelectorAll('[data-testid="tweetText"]')).find(el=>!inEl(el,skip))
+  if(tweetText)return (tweetText.innerText||'').trim()
+  const valid=el=>!inEl(el,skip)&&!el.closest(excludeSel)&&!el.querySelector('time,[role="group"],img[src*="profile_images"],a[href*="/status/"]')
+  const langTexts=Array.from(container.querySelectorAll('[lang]'))
+   .filter(el=>valid(el)&&!el.parentElement?.closest('[lang]'))
+   .map(el=>(el.innerText||'').trim())
+   .filter(Boolean)
+  if(langTexts.length){
+   const filtered=langTexts.filter(t=>!isHeaderLine(t,name,user))
+   if(filtered.length)return filtered.join('\n')
+  }
+  const pTexts=Array.from(container.querySelectorAll('p'))
+   .filter(el=>valid(el)&&!el.parentElement?.closest('p'))
+   .map(el=>(el.innerText||'').trim())
+   .filter(Boolean)
+  if(pTexts.length){
+   const filtered=pTexts.filter(t=>!isHeaderLine(t,name,user))
+   if(filtered.length)return filtered.join('\n')
+  }
+  // 明示的な本文要素がない場合は、引用枠・投稿者・日時・反応数・ボタンの文字列を除いた本文行のみを抽出する。
+  const ignored=new Set()
+  for(const el of container.querySelectorAll(excludeSel)){
+   if(inEl(el,skip))continue
+   for(const line of (el.innerText||'').split(/\r?\n/)){
+    const t=line.trim()
+    if(t)ignored.add(t)
+   }
+  }
+  const skipLines=skip?(skip.innerText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean):[]
+  const allLines=(container.innerText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
+  // 自己引用でも外側の投稿者行を誤って削らないよう、引用枠の連続行ブロックを末尾側から探して除外する。
+  let removeStart=-1
+  if(skipLines.length&&skipLines.length<=allLines.length){
+   for(let i=allLines.length-skipLines.length;i>=0;i--){
+    let ok=true
+    for(let j=0;j<skipLines.length;j++){
+     if(allLines[i+j]!==skipLines[j]){ok=false;break}
+    }
+    if(ok){removeStart=i;break}
+   }
+  }
+  const lines=removeStart>=0?[...allLines.slice(0,removeStart),...allLines.slice(removeStart+skipLines.length)]:allLines
+  // 先頭付近に @user のヘッダ行がある場合は、その行以前（表示名・バッジ等）をまとめてヘッダとして飛ばす。
+  let startIdx=0
+  const headerAtIdx=lines.slice(0,6).findIndex(l=>isAtHeaderLine(l,user))
+  if(headerAtIdx>=0)startIdx=headerAtIdx+1
+  const cleaned=[]
+  let started=false
+  for(let i=startIdx;i<lines.length;i++){
+   const line=lines[i]
+   if(!started){
+    if(
+     isHeaderLine(line,name,user)||
+     pinnedRe.test(line)||
+     /^(返信先[:：]|Replying to|固定|Pinned|広告|プロモーション|Ad|Promoted|Sponsored)/i.test(line)||
+     /(?:リポスト|リツイート|reposted|retweeted)/i.test(line)||
+     ignored.has(line)
+    )continue
+    started=true
+   }
+   cleaned.push(line)
+  }
+  while(cleaned.length){
+   const tail=cleaned[cleaned.length-1]
+   if(
+    /^[0-9]+(?:[.,][0-9]+)*[KMB万億]?$/i.test(tail)||
+    /^[0-9]+(?:[.,][0-9]+)*[KMB万億]?\s*(?:件の)?(?:表示|返信|リポスト|いいね|views?|replies|reposts?|likes?)$/i.test(tail)||
+    /^(さらに表示|Show more|翻訳する|ポストを翻訳|Translate post|広告|プロモーション|Ad|Promoted|Sponsored)$/i.test(tail)||
+    ignored.has(tail)
+   )cleaned.pop()
+   else break
+  }
+  return cleaned.join('\n').replace(/\s*(?:さらに表示|Show more)\s*$/i,'').trim()
+ }
+ function readTime(container,statusLink,skip){
+  const t=Array.from(container.querySelectorAll('time')).find(el=>!inEl(el,skip))
+  const timeAttr=t?.getAttribute('datetime')||''
+  if(timeAttr)return timeAttr
+  const linkDate=(statusLink?.innerText||'').trim()
+  if(dateLine.test(linkDate))return linkDate
+  const lines=(container.innerText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean).slice(0,6)
+  for(const l of lines){
+   if(dateLine.test(l))return l
+   const m=l.match(dateAfterDotRe)
+   if(m)return m[1]
+  }
+  return ''
+ }
+ function readQuote(quoteEl,outerId){
+  if(!quoteEl)return undefined
+  const qLink=Array.from(quoteEl.querySelectorAll('a[href*="/status/"]')).find(a=>a.origin==='https://x.com'&&/^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)(?:\/|$)/.test(a.pathname))
+  const qMatch=qLink?.pathname.match(/^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)(?:\/|$)/)
+  const qLines=(quoteEl.innerText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
+  const handleMatch=qLines.slice(0,6).map(l=>l.match(/@([A-Za-z0-9_]{1,15})(?:$|\s|[·・])/)?.[1]).find(Boolean)
+  const qUser=qMatch?.[1]||handleMatch||''
+  if(!qUser)return undefined
+  const qName=readName(quoteEl,qUser,null)
+  const qPhotos=Array.from(quoteEl.querySelectorAll('img[src^="https://pbs.twimg.com/media/"]')).slice(0,4).map(img=>img.src)
+  const qBody=readBody(quoteEl,qName,qUser,null)
+  if(!qBody&&!qPhotos.length)return undefined
+  return {
+   id:qMatch?.[2]||outerId,
+   user:qUser,
+   name:qName||qUser,
+   text:qBody.slice(0,10000),
+   time:readTime(quoteEl,qLink,null),
+   avatar:readAvatars(quoteEl,1)[0],
+   photos:qPhotos,
+  }
+ }
  const root=document.querySelector('main,[role="main"]')||document.body
  const selected=root.querySelector('[role="tab"][aria-selected="true"],[role="tab"][data-state="active"],[role="tablist"] [aria-current="page"]')
  const links=Array.from(root.querySelectorAll('a[href*="/status/"]'))
@@ -89,6 +324,11 @@ export const visibleScript = String.raw`(()=>{
   const match=link.pathname.match(/^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)\/?$/)
   if(!match||link.origin!=='https://x.com'||!link.getClientRects().length)continue
   let card=link.closest('article,[role="article"],[data-testid="tweet"],[data-testid="cellInnerDiv"]')
+  while(card?.parentElement){
+   const outer=card.parentElement.closest('article,[role="article"],[data-testid="tweet"]')
+   if(!outer||outer===root)break
+   card=outer
+  }
   if(!card){
    let parent=link.parentElement
    for(let level=0;parent&&parent!==root&&level<10;level++,parent=parent.parentElement){
@@ -98,16 +338,19 @@ export const visibleScript = String.raw`(()=>{
   }
   if(!card||cards.has(card))continue
   cards.add(card)
-  const author=card.querySelector('[data-testid="User-Name"],[data-testid="UserName"]')
-  const text=card.querySelector('[data-testid="tweetText"],[lang],p')
-  const photos=Array.from(card.querySelectorAll('img[src^="https://pbs.twimg.com/media/"]')).slice(0,4).map(img=>img.src)
-  const name=author?.innerText.split('\n')[0]||Array.from(card.querySelectorAll('a')).find(a=>a.pathname==='/'+match[1]&&a.innerText.trim())?.innerText.split('\n')[0]
-  const body=text?.innerText||card.innerText
-  if(!body&&!photos.length)continue
+  const quoteEl=findQuoteEl(card,link,match[2])
+  const photos=Array.from(card.querySelectorAll('img[src^="https://pbs.twimg.com/media/"]')).filter(img=>!inEl(img,quoteEl)).slice(0,4).map(img=>img.src)
+  const name=readName(card,match[1],quoteEl)
+  const body=readBody(card,name,match[1],quoteEl)
+  const quote=readQuote(quoteEl,match[2])
+  if(!body&&!photos.length&&!quote)continue
   const stats=readStats(card)
+  const time=readTime(card,link,quoteEl)
+  const pinned=!!Array.from(card.querySelectorAll('[data-testid="socialContext"],span,div')).find(el=>!inEl(el,quoteEl)&&!el.closest('[data-testid="tweetText"]')&&el.childElementCount===0&&pinnedRe.test((el.innerText||'').trim()))
   const ad=!!card.closest('[data-testid="placementTracking"]')||!!card.querySelector('[data-testid="placementTracking"],[data-testid="promotedIndicator"]')||
-   Array.from(card.querySelectorAll('span')).some(el=>!el.closest('[data-testid="tweetText"],[lang],a,button,[data-testid="User-Name"]')&&/^(広告|プロモーション|Ad|Promoted|Sponsored)$/i.test(el.innerText?.trim()))
-  rows.push({ad,stats,id:match[2],user:match[1],name:name||match[1],text:body.slice(0,30000),time:card.querySelector('time')?.dateTime||'',avatar:card.querySelector('img[src^="https://pbs.twimg.com/profile_images/"]')?.src,photos})
+   Array.from(card.querySelectorAll('span')).some(el=>!inEl(el,quoteEl)&&!el.closest('[data-testid="tweetText"],[lang],a,button,[data-testid="User-Name"]')&&/^(広告|プロモーション|Ad|Promoted|Sponsored)$/i.test(el.innerText?.trim()))
+  const avatar=readAvatars(card,1)[0]
+  rows.push({ad,pinned,stats,id:match[2],user:match[1],name:name||match[1],text:body.slice(0,30000),time,avatar,photos,quote})
   if(rows.length>=60)break
  }
  return {selected:selected?.innerText.trim()||'',rows,links:links.length,articles:root.querySelectorAll('article,[role="article"]').length}
@@ -144,6 +387,7 @@ export function normalizeNoticeText(raw: string) {
 // ユーザーが開いた通知画面から、返信・メンション投稿とアクション通知を区別して読み取る。
 export const notificationScript = String.raw`(()=>{
  ${statsHelper}
+ ${avatarHelper}
  const main=document.querySelector('main,[role="main"]')
  if(!main)return {empty:false,items:[]}
  const empty=!!main.querySelector('[data-testid="emptyState"]')
@@ -159,7 +403,7 @@ export const notificationScript = String.raw`(()=>{
   const isActionCard=card.matches('[data-testid="notification"]')||actionHeading.test(lines.slice(0,2).join(''))
   const statusLinks=Array.from(card.querySelectorAll('a[href*="/status/"]'))
   const statusEntry=statusLinks.map(a=>({a,m:a.pathname.match(/^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)\/?$/)})).find(x=>x.m&&x.a.origin==='https://x.com')
-  const avatars=Array.from(new Set(Array.from(card.querySelectorAll('img[src^="https://pbs.twimg.com/profile_images/"]')).map(img=>img.src))).slice(0,8)
+  const avatars=readAvatars(card,8)
   const avatar=avatars[0]
   const photos=Array.from(card.querySelectorAll('img[src^="https://pbs.twimg.com/media/"]')).slice(0,4).map(img=>img.src)
   const hasTweetSignals=card.matches('[data-testid="tweet"]')||
@@ -222,17 +466,22 @@ export const notificationScript = String.raw`(()=>{
  return {empty,items}
 })()`;
 
-const rowSchema = z.object({
+const quoteRowSchema = z.object({
   id: z.string().regex(/^\d+$/),
   user: handle,
   name: z.string(),
   text: z.string(),
   time: z.string(),
-  reply: z.string().optional(),
-  ad: z.boolean().optional(),
-  stats: z.array(z.string().max(32)).length(4).optional(),
   avatar: z.string().optional(),
   photos: z.array(z.string()).max(4),
+});
+
+const rowSchema = quoteRowSchema.extend({
+  reply: z.string().optional(),
+  ad: z.boolean().optional(),
+  pinned: z.boolean().optional(),
+  stats: z.array(z.string().max(32)).length(4).optional(),
+  quote: quoteRowSchema.optional(),
 });
 
 const data = z.object({
@@ -270,9 +519,23 @@ export function visiblePosts(raw: unknown) {
       : /^(投稿|ポスト|Posts|Tweets)$/i.test(page.selected)
         ? "投稿"
         : undefined;
+  const toQuote = (q: z.infer<typeof quoteRowSchema>): Post => ({
+    visibleOnly: true,
+    id: q.id,
+    user: q.user,
+    name: q.name,
+    text: q.text,
+    time: parseDisplayTime(q.time),
+    avatar: mediaURL(q.avatar),
+    media: q.photos.flatMap((v) => {
+      const url = mediaURL(v);
+      return url ? [{ url }] : [];
+    }),
+  });
   const posts: Post[] = page.rows.map((r) => ({
     visibleOnly: true,
     ad: r.ad,
+    pinned: r.pinned || undefined,
     stats: r.stats,
     id: r.id,
     user: r.user,
@@ -284,6 +547,7 @@ export function visiblePosts(raw: unknown) {
       const url = mediaURL(v);
       return url ? [{ url }] : [];
     }),
+    quote: r.quote ? toQuote(r.quote) : undefined,
   }));
   return { kind, posts, links: page.links, articles: page.articles };
 }

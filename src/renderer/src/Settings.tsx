@@ -2,18 +2,32 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowDown, ArrowUp, Plus, Trash2, UserRound, X } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { type Account, blank, type Column, type Config, handle, kinds } from "../../shared";
-import { change, columns, get, matcher, run, save, set, toast, useApp, workspace } from "./state";
+import {
+  change,
+  clearAutoFetch,
+  columns,
+  get,
+  matcher,
+  run,
+  save,
+  set,
+  toast,
+  useApp,
+  workspace,
+} from "./state";
 export function Button({
   title,
   children,
   click,
+  disabled,
 }: {
   title: string;
   children: ReactNode;
   click: () => void;
+  disabled?: boolean;
 }) {
   return (
-    <button className="icon" aria-label={title} title={title} onClick={click}>
+    <button className="icon" aria-label={title} title={title} disabled={disabled} onClick={click}>
       {children}
     </button>
   );
@@ -206,10 +220,10 @@ function Editor({ col }: { col?: Column }) {
       </label>
       <label>
         更新方式
-        <select name="mode" defaultValue={col?.mode}>
-          <option>保留</option>
-          <option>自動</option>
-          <option>手動</option>
+        <select name="mode" defaultValue={col?.mode ?? "保留"}>
+          <option value="保留">保留（起動時取得・新着はボタン保留）</option>
+          <option value="自動">自動（起動時取得・新着を即表示）</option>
+          <option value="手動">手動（更新ボタン押下時のみ取得）</option>
         </select>
       </label>
       <details>
@@ -298,6 +312,7 @@ function Accounts() {
                 click={async () => {
                   if (!confirm("セッションとキャッシュを削除しますか？")) return;
                   if (!(await run({ type: "remove", id: a.id })).error) {
+                    clearAutoFetch(a.id);
                     save({ accounts: accounts.filter((x) => x.id !== a.id) });
                     set({
                       feeds: Object.fromEntries(

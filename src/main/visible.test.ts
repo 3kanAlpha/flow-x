@@ -34,6 +34,40 @@ it("未識別のタブをおすすめとして扱わない", () => {
   expect(visiblePosts({ ...sample, selected: "フォロー中" }).kind).toBe("フォロー中");
   expect(visiblePosts({ ...sample, selected: "" }).kind).toBeUndefined();
 });
+it("画面読み取りからピン留めフラグと引用投稿を構造化する", () => {
+  const { posts } = visiblePosts({
+    selected: "投稿",
+    links: 2,
+    articles: 1,
+    rows: [
+      {
+        id: "200",
+        user: "alice",
+        name: "Alice",
+        text: "自己引用コメント",
+        time: "1時間",
+        pinned: true,
+        photos: [],
+        quote: {
+          id: "100",
+          user: "alice",
+          name: "Alice",
+          text: "元の投稿本文",
+          time: "10月22日",
+          photos: [],
+        },
+      },
+    ],
+  });
+  expect(posts).toMatchObject([
+    {
+      id: "200",
+      pinned: true,
+      text: "自己引用コメント",
+      quote: { id: "100", user: "alice", text: "元の投稿本文" },
+    },
+  ]);
+});
 it("画面上の日時表記をタイムスタンプに変換する", () => {
   const now = new Date(2026, 11, 17, 15, 0, 0).getTime();
   expect(parseDisplayTime("2026-01-01T00:00:00Z", now)).toBe(Date.parse("2026-01-01T00:00:00Z"));

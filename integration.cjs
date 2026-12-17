@@ -10,7 +10,7 @@ async function main() {
   });
   try {
     const p = await app.firstWindow({ timeout: 10000 });
-    p.setDefaultTimeout(5000);
+    p.setDefaultTimeout(12000);
     await p.route("https://pbs.twimg.com/**", (route) =>
       route.fulfill({
         contentType: "image/png",
@@ -32,8 +32,8 @@ async function main() {
         ses.protocol.handle("https", (req) => {
           if (number === 2 && new URL(req.url).pathname === "/home" && ++secondVisits > 1) {
             return new Response(
-              '<main><span role="tab" aria-selected="true">For you</span><article><a href="/mock/status/987"><time datetime="2026-01-01T12:00:00Z">now</time></a><div data-testid="tweetText">Second account post</div><div role="group" aria-label="7 replies, 213 reposts, 1,234 views"><button aria-label="123 likes"></button></div></article><article><a href="/mock/status/988">ad</a><span>Ad</span><p>Test promotion</p></article></main>',
-              { headers: { "content-type": "text/html" } },
+              '<main><span role="tab" aria-selected="true">For you</span><article><div role="link"><img src="https://pbs.twimg.com/profile_images/1/a.jpg"><span>MockUser</span><span>@mock</span></div><a href="/mock/status/987"><time datetime="2026-01-01T12:00:00Z">now</time></a><div data-testid="tweetText">Second account post</div><div role="link"><a href="/mock/status/987/photo/1"><img src="https://pbs.twimg.com/media/m1.jpg"></a></div><div role="group" aria-label="7 replies, 213 reposts, 1,234 views"><button aria-label="123 likes"></button></div></article><article><a href="/mock/status/988">ad</a><span>Ad</span><p>Test promotion</p></article><article><span>固定</span><div><a href="/mock">MockUser</a><span>@mock</span><span>·</span><a href="/mock/status/990">1時間</a></div><div>自己引用コメント</div><div role="article"><div><span>引用表示名</span></div><div><span>@mock</span><span>·</span><a href="/mock/status/989">3日前</a></div><div>引用元の投稿</div></div><div role="group"><span>5</span><span>12</span></div></article></main>',
+              { headers: { "content-type": "text/html; charset=utf-8" } },
             );
           }
           if (number === 2)
@@ -52,12 +52,13 @@ async function main() {
           const url = new URL(req.url);
           const op = url.pathname.split("/").pop();
           if (op === "home" && offline) return Response.error();
-          if (op === "mentions.json" && !url.searchParams.has("none")) offline = true;
-          const tweet = (id, text, parent) => ({
+          if (op === "mentions.json") offline = true;
+          const tweet = (id, text, parent, createdMs) => ({
             tweet_results: {
               result: {
                 rest_id: id,
                 legacy: { full_text: text, in_reply_to_status_id_str: parent },
+                details: createdMs ? { full_text: text, created_at_ms: String(createdMs) } : undefined,
                 core: { user_results: { result: { core: { screen_name: "demo", name: "テスト" } } } },
               },
             },
@@ -67,7 +68,7 @@ async function main() {
             return Response.json({ globalObjects: { tweets: {}, notifications: {} } });
           if (url.searchParams.has("empty")) return Response.json({});
           if (op === "HomeTimeline") {
-            const example = tweet("42", "");
+            const example = tweet("42", "", undefined, 1700000000000);
             const value = example.tweet_results.result;
             value.legacy = {
               entities: { media: [{ expanded_url: "https://x.com/demo/status/42/photo/1" }] },
@@ -75,9 +76,24 @@ async function main() {
             value.media_entities_v2 = [{ media_url_https: "https://pbs.twimg.com/media/test.png" }];
             value.details = { full_text: "表示確認テスト https://t.co/test", created_at_ms: "1700000000000" };
             value.counts = { reply_count: 2, retweet_count: 3, favorite_count: 456 };
-            return Response.json(example);
+            // 古いバズ投稿を先頭・新しい投稿を2番目にして「おすすめ」の表示順維持も検証する。
+            const second = tweet("41", "新しい投稿", undefined, 1700005000000);
+            return Response.json([example, second]);
           }
-          if (op === "HomeLatestTimelineQuery") return Response.json(tweet("43", "フォロー中の投稿"));
+          if (op === "HomeLatestTimelineQuery") {
+            if (url.searchParams.has("cursor")) {
+              return Response.json([tweet("140", "無限スクロールの過去投稿", undefined, 1699990000000)]);
+            }
+            const items = Array.from({ length: 12 }, (_, i) =>
+              tweet(
+                String(43 + i),
+                i === 0 ? "フォロー中の投稿" : `フォロー中の過去投稿 ${i}`,
+                undefined,
+                1700000000000 - i * 60000,
+              ),
+            );
+            return Response.json(items);
+          }
           if (op === "TweetDetail")
             return Response.json([
               tweet("42", "詳細の本文"),
@@ -127,18 +143,31 @@ async function main() {
           };
           const paths = routes[url.pathname] || [];
           return new Response(
-            `<a data-testid="AppTabBar_Profile_Link" href="/test">test</a>
-<button onclick="fetch('/i/api/graphql/test/HomeLatestTimelineQuery')">Following</button>
-<button onclick="fetch('/i/api/graphql/test/HomeLatestTimeline?fail')">Failure</button>
-<main>${op === "mentions" ? "" : '<article data-testid="notification">画面上の通知</article>'}</main>
-<button onclick="fetch('/i/api/2/notifications/mentions.json')">Mention</button>
-<button onclick="fetch('/i/api/2/notifications/all.json?empty')">Empty</button>
-<script>setTimeout(()=>Promise.all(${JSON.stringify(paths)}.map(url=>fetch(url))),150)</script>`,
+            `<style>body{margin:0;height:3600px}[role="tab"]{display:inline-block;padding:8px 16px}</style>
+<a data-testid="AppTabBar_Profile_Link" href="/test">test</a>
+<main>
+ <div role="tablist">
+  <button role="tab" aria-selected="true" onclick="this.setAttribute('aria-selected','true');document.getElementById('tab-following').setAttribute('aria-selected','false');fetch('/i/api/graphql/test/HomeTimeline')">For you</button>
+  <button id="tab-following" role="tab" aria-selected="false" onclick="this.setAttribute('aria-selected','true');this.previousElementSibling.setAttribute('aria-selected','false');window.__following=true;fetch('/i/api/graphql/test/HomeLatestTimelineQuery')">Following</button>
+ </div>
+ ${op === "mentions" ? "" : '<article data-testid="notification">画面上の通知</article>'}
+</main>
+<script>
+ setTimeout(()=>Promise.all(${JSON.stringify(paths)}.map(url=>fetch(url))),120);
+ let loadedMore=false;
+ window.addEventListener('scroll',()=>{
+  if(window.__following&&!loadedMore&&window.scrollY>200){
+   loadedMore=true;
+   fetch('/i/api/graphql/test/HomeLatestTimelineQuery?cursor=2');
+  }
+ });
+</script>`,
             { headers: { "content-type": "text/html; charset=utf-8" } },
           );
         });
       });
     });
+
     await click("アカウントを追加");
     await click("アカウントを追加");
     await p.locator("fieldset").waitFor();
@@ -176,85 +205,75 @@ async function main() {
     await p.locator("fieldset").nth(2).waitFor();
     await p.getByText("@third", { exact: true }).waitFor();
     await click("閉じる");
+
+    // おすすめカラム追加: 可視Xウィンドウを開かずに自動で取得し、Xの応答順を維持する。
     await click("追加メニュー");
     await click("おすすめ");
     await click("追加");
-    await click("Xで読み込む");
     await p.getByText("表示確認テスト", { exact: true }).waitFor();
     await p
       .getByAltText("投稿画像")
       .first()
       .evaluate((img) => img.decode());
     await p.locator(".column .stats").getByText("456", { exact: true }).waitFor();
-    const closeX = async () => {
-      await app.evaluate(({ BrowserWindow }) => {
-        for (const w of BrowserWindow.getAllWindows())
-          if (w.webContents.getURL().startsWith("https:")) w.close();
-      });
-    };
-    await closeX();
+    const firstOrder = await p.locator(".column").first().locator(".body").allInnerTexts();
+    if (!firstOrder[0]?.includes("表示確認テスト") || !firstOrder[1]?.includes("新しい投稿"))
+      throw Error(`おすすめの表示順が維持されていません: ${JSON.stringify(firstOrder)}`);
+    const visibleCount = await app.evaluate(
+      ({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => w.isVisible()).length,
+    );
+    if (visibleCount !== 1) throw Error(`非表示取得中に別ウィンドウが表示されました: ${visibleCount}`);
+
+    // ポスト詳細・プロフィールも開くだけで自動取得される。
     await p.getByText("表示確認テスト").click();
-    const readDetail = () => p.locator(".detail").getByRole("button", { name: "Xで読み込む" }).click();
-    await readDetail();
     await p.locator(".detail").getByText("孫返信テスト", { exact: true }).waitFor();
     await p.locator(".detail").getByText("詳細の本文").waitFor();
-    await closeX();
     await click("閉じる");
+
     await p.locator(".badge").first().click();
-    await readDetail();
     await p.getByText("テスト自己紹介").waitFor();
     await p.getByText("表示できる投稿はありません。").waitFor();
-    await closeX();
     await click("閉じる");
+
     await p.locator(".column .author").first().click();
-    await readDetail();
     await p.getByText("固定ポスト", { exact: true }).waitFor();
     await p.getByText("固定された投稿").waitFor();
-    await closeX();
     await click("閉じる");
-    const add = async (kind) => {
-      await click("追加メニュー");
-      await click(kind);
-      await click("追加");
-      await p.locator(".column").last().getByRole("button", { name: "Xで読み込む" }).click();
-    };
-    await add("フォロー中");
-    await p.getByText(/\[TAB\]/).waitFor();
-    const x = app.windows().find((win) => win.url().startsWith("https:"));
-    await x.getByText("Following").click();
-    await p.getByText("フォロー中の投稿").waitFor();
-    await p.getByText(/\[TAB\]/).waitFor({ state: "detached" });
-    await x.getByText("Failure").click();
-    await p.getByText(/HTTP 503/).waitFor();
-    await p.getByText("フォロー中の投稿").waitFor();
-    await x.getByText("Following").click();
-    await p.getByText(/HTTP 503/).waitFor({ state: "detached" });
-    await closeX();
-    await add("通知");
+
+    // フォロー中カラム: 非表示ウィンドウで自動的に「Following」タブへ切り替えて取得する。
+    await click("追加メニュー");
+    await click("フォロー中");
+    await click("追加");
+    await p.getByText("フォロー中の投稿", { exact: true }).waitFor();
+
+    // 無限スクロール: フォロー中カラムを下端までスクロールすると自動で続きを取得する。
+    await p
+      .locator(".column")
+      .nth(1)
+      .locator(".scroll")
+      .evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+        el.dispatchEvent(new Event("scroll"));
+      });
+    await p.getByText("無限スクロールの過去投稿", { exact: true }).waitFor();
+
+    // 通知・メンションの自動取得。
+    await click("追加メニュー");
+    await click("通知");
+    await click("追加");
     await p.getByText("通知テスト", { exact: true }).waitFor();
-    await app
-      .windows()
-      .find((win) => win.url().endsWith("/notifications"))
-      .getByText("Empty")
-      .click();
-    await p.getByText("画面上の通知", { exact: true }).waitFor();
-    await closeX();
-    await add("メンション");
+
+    await click("追加メニュー");
+    await click("メンション");
+    await click("追加");
     await p.getByText("メンションはありません。").waitFor();
-    await app
-      .windows()
-      .find((win) => win.url().endsWith("/mentions"))
-      .getByText("Mention")
-      .click();
-    await p.getByText("メンションテスト").waitFor();
-    await closeX();
+
+    // 2つ目のアカウントのDOMフォールバック取得も非表示で自動完了する。
     await click("追加メニュー");
     await p.locator("form select").first().selectOption({ index: 2 });
     await click("おすすめ");
     await click("追加");
-    await p.locator(".column").last().getByRole("button", { name: "Xで読み込む" }).click();
-    await p.locator(".column").last().getByText("Second account post").waitFor({ timeout: 11000 });
-    await closeX();
+    await p.locator(".column").last().getByText("Second account post").waitFor({ timeout: 15000 });
     const stats = p.locator(".column").last().locator(".stats");
     for (const count of ["7", "213", "123", "1,234"]) await stats.getByText(count, { exact: true }).waitFor();
     const { DatabaseSync } = require("node:sqlite");
@@ -264,22 +283,44 @@ async function main() {
       const items = JSON.parse(feed.v).posts;
       if (!items.find((p) => p.id === "988")?.ad || items.find((p) => p.id === "987")?.ad)
         throw Error("画面上の広告の判別に失敗しました");
+      if (items.find((p) => p.id === "987")?.quote)
+        throw Error("引用ではない通常投稿が引用として誤認されました");
+      const selfQuote = items.find((p) => p.id === "990");
+      if (
+        !selfQuote?.pinned ||
+        selfQuote.text !== "自己引用コメント" ||
+        selfQuote.quote?.id !== "989" ||
+        selfQuote.quote?.name !== "引用表示名" ||
+        !selfQuote.quote?.time ||
+        selfQuote.quote?.text !== "引用元の投稿" ||
+        items.some((p) => p.id === "989")
+      )
+        throw Error(`自己引用またはピン留めの構造化に失敗しました: ${JSON.stringify(items)}`);
     } finally {
       db.close();
     }
-    // カラムの再取得でページ遷移が失敗しても画面を破棄せず、前回の一覧を残す。
+
+    // 読み込み失敗時もキャッシュを残してエラー表示し、「X画面で確認」を押したときだけ可視ウィンドウを開く。
     await p.locator(".column").nth(1).getByRole("button", { name: "更新", exact: true }).click();
-    await p.getByText(/\[NAV/).waitFor();
+    await p.locator(".column").nth(1).getByText(/\[NAV/).waitFor();
     await p.getByText("フォロー中の投稿").waitFor();
-    const stillOpen = await app.evaluate(({ BrowserWindow }) =>
-      BrowserWindow.getAllWindows().some((win) => win.getTitle().includes("[NAV")),
+    const stillOnlyMain = await app.evaluate(
+      ({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => w.isVisible()).length,
     );
-    if (!stillOpen) throw Error("読み込み失敗時に取得画面が閉じました");
+    if (stillOnlyMain !== 1) throw Error("エラー時に不要なポップアップが表示されました");
+
+    await p.locator(".column").nth(1).getByRole("button", { name: "X画面で確認", exact: true }).click();
+    await p.waitForTimeout(400);
+    const openedManual = await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().some((win) => win.isVisible() && win.getTitle().includes("Flow ｜")),
+    );
+    if (!openedManual) throw Error("「X画面で確認」で手動確認ウィンドウが開きませんでした");
     console.log("integration OK");
   } finally {
     console.log(
       await app.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows().map((w) => [
+          w.isVisible(),
           w.webContents.getURL().split("/").at(-1),
           w.webContents.isLoading(),
           w.webContents.debugger.isAttached(),

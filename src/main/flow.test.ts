@@ -44,6 +44,49 @@ describe("X応答の正規化", () => {
     });
     expect(parseProfile(data, "other")).toBeUndefined();
     expect(parseProfile(null, "test")).toBeUndefined();
+    const xwebProfile = {
+      data: {
+        user_result_by_screen_name: {
+          result: {
+            core: { screen_name: "FlowTest", name: "テスト" },
+            profile_metadata: { pinned_tweet_ids_str: ["77"] },
+          },
+        },
+      },
+    };
+    expect(parseProfile(xwebProfile, "flowtest")).toMatchObject({ user: "FlowTest", pinned: "77" });
+    const pinTimeline = parse({
+      data: {
+        user: {
+          result: {
+            timeline: {
+              instructions: [
+                {
+                  type: "TimelinePinEntry",
+                  entry: {
+                    entryId: "tweet-77",
+                    content: { itemContent: { tweet_results: { result: { ...tweet, rest_id: "77" } } } },
+                  },
+                },
+                {
+                  type: "TimelineAddEntries",
+                  entries: [
+                    {
+                      entryId: "tweet-88",
+                      content: { itemContent: { tweet_results: { result: { ...tweet, rest_id: "88" } } } },
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    expect(pinTimeline).toMatchObject([
+      { id: "77", pinned: true },
+      { id: "88", pinned: undefined },
+    ]);
   });
   it("自分の投稿とプロフィールは同一アカウント内だけで共有する", () => {
     const own: Source = { ...s, kind: "自分の投稿", user: "Alice" };
@@ -239,17 +282,66 @@ describe("X応答の正規化", () => {
   });
   it("ポストのないフォロー通知を保持し、同じIDを重複させない", () => {
     const rows = parse({
-      globalObjects: { notifications: { abc: { message: { text: "フォローされました" } } } },
+      globalObjects: {
+        users: {
+          1: { profile_image_url_https: "https://pbs.twimg.com/profile_images/1/a.jpg" },
+          2: { profile_image_url_https: "https://pbs.twimg.com/profile_images/2/b.jpg" },
+        },
+        notifications: {
+          abc: {
+            message: { text: "フォローされました" },
+            template: { aggregateUserActionsV1: { fromUsers: [{ user: { id: "1" } }, { user: { id: "2" } }] } },
+          },
+        },
+      },
     });
-    expect(rows).toMatchObject([{ noticeOnly: true, text: "フォローされました" }]);
+    expect(rows).toMatchObject([
+      {
+        noticeOnly: true,
+        text: "フォローされました",
+        avatar: "https://pbs.twimg.com/profile_images/1/a.jpg",
+        avatars: [
+          "https://pbs.twimg.com/profile_images/1/a.jpg",
+          "https://pbs.twimg.com/profile_images/2/b.jpg",
+        ],
+      },
+    ]);
     expect(merge(rows, rows)).toHaveLength(1);
     const modern = parse({
       __typename: "TimelineNotification",
       id: "n2",
       timestamp_ms: "1700000000000",
       rich_message: { text: "いいねされました" },
+      template: {
+        from_users: [
+          { user_results: { result: { avatar: { image_url: "https://pbs.twimg.com/profile_images/3/c.jpg" } } } },
+        ],
+      },
     });
-    expect(modern).toMatchObject([{ noticeOnly: true, text: "いいねされました", time: 1700000000000 }]);
+    expect(modern).toMatchObject([
+      {
+        noticeOnly: true,
+        text: "いいねされました",
+        time: 1700000000000,
+        avatar: "https://pbs.twimg.com/profile_images/3/c.jpg",
+        avatars: ["https://pbs.twimg.com/profile_images/3/c.jpg"],
+      },
+    ]);
+    // アイコン欠落の通知でマージしても既存のアイコンと時刻を引き継ぐ
+    const withoutIcon = parse({
+      __typename: "TimelineNotification",
+      id: "n2-new",
+      rich_message: { text: "いいねされました" },
+    });
+    expect(merge(modern, withoutIcon)).toMatchObject([
+      {
+        noticeOnly: true,
+        text: "いいねされました",
+        time: 1700000000000,
+        avatar: "https://pbs.twimg.com/profile_images/3/c.jpg",
+        avatars: ["https://pbs.twimg.com/profile_images/3/c.jpg"],
+      },
+    ]);
   });
   it("通知からポストと時刻を取り出す", () => {
     const payload = {
@@ -325,6 +417,19 @@ describe("X応答の正規化", () => {
   it("同一IDは新しい情報を優先する", () => {
     const rows = samples(s, Date.now(), 2);
     expect(merge(rows, [{ ...rows[0], text: "更新" }]).map((v) => v.text)).toEqual(["更新", rows[1].text]);
+  });
+  it("おすすめ・フォロー中向けにXの応答順を維持して先頭配置と末尾追記ができる", () => {
+    const older = { ...samples(s, 1000, 1)[0], id: "10", time: 1000, text: "古いバズ投稿" };
+    const newer = { ...samples(s, 5000, 1)[0], id: "20", time: 5000, text: "新しい投稿" };
+    const cached = { ...samples(s, 9000, 1)[0], id: "30", time: 9000, text: "既存キャッシュ" };
+    const nextOld = { ...samples(s, 8000, 1)[0], id: "40", time: 8000, text: "追加読み込み" };
+    // refresh (prepend): Xの返却順 [10, 20] を先頭に保ち、既存キャッシュ [30] を後ろへ残す
+    const refreshed = merge([cached, newer], [older, newer], "prepend");
+    expect(refreshed.map((p) => p.id)).toEqual(["10", "20", "30"]);
+    // more (append): 既存順を保ったまま重複を更新し、未取得 [40] を末尾に追記する
+    const appended = merge(refreshed, [{ ...cached, text: "更新後キャッシュ" }, nextOld], "append");
+    expect(appended.map((p) => p.id)).toEqual(["10", "20", "30", "40"]);
+    expect(appended[2].text).toBe("更新後キャッシュ");
   });
   it("生テキストの仮通知を構造化済みの返信投稿で置き換える", () => {
     const legacyNotice = {

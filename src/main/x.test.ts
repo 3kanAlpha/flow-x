@@ -2,28 +2,69 @@ import { EventEmitter } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
 import { readIdentity } from "./identity";
 import { notificationScript } from "./visible";
-import { observe, windows } from "./x";
+import {
+  chromeUserAgent,
+  classifyUrl,
+  cooldowns,
+  destroyAll,
+  fetchFeed,
+  fetchPolicy,
+  observe,
+  parseRetryAt,
+  pool,
+  windows,
+} from "./x";
+
+const sentEvents: unknown[] = [];
 
 vi.mock("electron", () => ({
   session: {
-    fromPartition: () => ({ setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() }),
+    fromPartition: () => ({
+      setPermissionRequestHandler: vi.fn(),
+      setPermissionCheckHandler: vi.fn(),
+      getUserAgent: () =>
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Flow/0.1.4 Chrome/134.0.0.0 Electron/41.10.7 Safari/537.36",
+      setUserAgent: vi.fn(),
+    }),
   },
   Menu: { buildFromTemplate: vi.fn() },
   BrowserWindow: class extends EventEmitter {
     url = "";
+    destroyed = false;
+    opts: Record<string, unknown>;
+    constructor(opts: Record<string, unknown> = {}) {
+      super();
+      this.opts = opts;
+    }
     loadURL = async (url: string) => {
       this.url = url;
+      if (url !== "about:blank") {
+        queueMicrotask(() => {
+          if (!this.destroyed) this.webContents.emit("did-finish-load");
+        });
+      }
     };
     setTitle = vi.fn();
     setMenu = vi.fn();
     setAutoHideMenuBar = vi.fn();
     setMenuBarVisibility = vi.fn();
-    isDestroyed = () => false;
+    isDestroyed = () => this.destroyed;
+    destroy = () => {
+      if (this.destroyed) return;
+      this.destroyed = true;
+      this.emit("closed");
+    };
     webContents = Object.assign(new EventEmitter(), {
       getURL: () => this.url,
       setWindowOpenHandler: vi.fn(),
+      setAudioMuted: vi.fn(),
+      setBackgroundThrottling: vi.fn(),
+      sendInputEvent: (event: unknown) => {
+        sentEvents.push(event);
+      },
       debugger: Object.assign(new EventEmitter(), {
         attach: vi.fn(),
+        detach: vi.fn(),
         sendCommand: async (method: string, params?: { requestId?: string }) => {
           if (method === "Network.getResponseBody" && params?.requestId === "preflight")
             throw new Error("No resource with given identifier found");
@@ -58,6 +99,21 @@ vi.mock("electron", () => ({
                         },
                       ],
                     },
+                  },
+                },
+              }),
+            };
+          if (method === "Network.getResponseBody" && params?.requestId === "more-feed")
+            return {
+              body: JSON.stringify({
+                tweet_results: {
+                  result: {
+                    __typename: "Tweet",
+                    rest_id: "100",
+                    core: {
+                      user_results: { result: { core: { screen_name: "alice", name: "Alice" } } },
+                    },
+                    details: { full_text: "続きの投稿", created_at_ms: 1699999000000 },
                   },
                 },
               }),
@@ -116,6 +172,21 @@ vi.mock("electron", () => ({
                 ],
               };
         }
+        if (code.includes("scrollMetrics") || code.includes("scrollingElement")) {
+          return { scrollY: 0, innerHeight: 860, scrollHeight: 2400 };
+        }
+        if (code.includes("matchForYou")) {
+          return {
+            selected: "おすすめ",
+            target: { x: 200, y: 40, width: 120, height: 40 },
+            challenge: false,
+            scrollY: 0,
+            innerHeight: 860,
+            scrollHeight: 2400,
+          };
+        }
+        if (code.includes("el.click()")) return true;
+        if (code.includes("window.scrollBy")) return true;
         const user =
           this.url.endsWith("/home") || this.url.includes("/notifications")
             ? "alice"
@@ -133,8 +204,12 @@ vi.mock("electron", () => ({
   },
 }));
 
+const defaultPolicy = { ...fetchPolicy };
+
 afterEach(() => {
-  windows.clear();
+  destroyAll();
+  sentEvents.length = 0;
+  Object.assign(fetchPolicy, defaultPolicy);
   vi.useRealTimers();
 });
 
@@ -231,4 +306,98 @@ it("x-webの通知でカーソルのみ返った場合、表示中の通知を�
     undefined,
   );
   expect(mentions).toHaveBeenCalledExactlyOnceWith([], undefined, undefined);
+});
+
+it("標準Chrome相当のUA生成、URL分類、429リセット時刻の解析を行う", () => {
+  expect(
+    chromeUserAgent(
+      "Mozilla/5.0 Chrome/134.0.0.0 Electron/41.10.7 Flow/0.1.4 Safari/537.36",
+    ),
+  ).toBe("Mozilla/5.0 Chrome/134.0.0.0 Safari/537.36");
+  expect(classifyUrl("https://x.com/i/flow/login")).toBe("auth");
+  expect(classifyUrl("https://x.com/account/access")).toBe("challenge");
+  expect(classifyUrl("https://x.com/home", true)).toBeUndefined();
+  const now = 1_700_000_000_000;
+  expect(parseRetryAt({ "x-rate-limit-reset": String(Math.floor(now / 1000) + 120) }, now)).toBe(
+    now + 120_000,
+  );
+  expect(parseRetryAt({ "Retry-After": "90" }, now)).toBe(now + 90_000);
+  expect(parseRetryAt(undefined, now)).toBe(now + fetchPolicy.defaultCooldownMs);
+});
+
+it("非表示ウィンドウで自動タブ切替・保持再利用・無限スクロール・429クールダウンが機能する", async () => {
+  Object.assign(fetchPolicy, {
+    minGapMs: 0,
+    maxGapMs: 0,
+    settleMs: 10,
+    moreWaitMs: 300,
+    scrollTickMinMs: 1,
+    scrollTickMaxMs: 2,
+    stepGapMinMs: 5,
+    stepGapMaxMs: 5,
+  });
+  const src = { account: "auto1", kind: "フォロー中" as const, user: "" };
+  const refreshPromise = fetchFeed(src, "alice", "refresh");
+  await new Promise((r) => setTimeout(r, 30));
+  const entry = pool.get("auto1:フォロー中::");
+  expect(entry).toBeDefined();
+  const net = entry?.win.webContents.debugger;
+  // 別タブ（おすすめ）の応答が先に来た場合、フォロー中タブへ自動切替する。
+  net?.emit("message", {}, "Network.responseReceived", {
+    requestId: "other-tab",
+    response: { status: 200, mimeType: "application/json", url: "https://api.x.com/graphql/h/HomeTimeline" },
+  });
+  await new Promise((r) => setTimeout(r, 550));
+  expect(sentEvents.some((e) => (e as { type?: string }).type === "mouseDown")).toBe(true);
+  net?.emit("message", {}, "Network.responseReceived", {
+    requestId: "xweb-feed",
+    response: {
+      status: 200,
+      mimeType: "application/json",
+      url: "https://api.x.com/graphql/h/HomeLatestTimelineQuery",
+    },
+  });
+  net?.emit("message", {}, "Network.loadingFinished", { requestId: "xweb-feed", encodedDataLength: 400 });
+  const first = await refreshPromise;
+  expect(first.error).toBeUndefined();
+  expect(first.posts).toMatchObject([{ id: "99", text: "x-web投稿" }]);
+  expect(pool.get("auto1:フォロー中::")?.ready).toBe(true);
+
+  // 保持済みウィンドウのまま下端スクロールで続きを取得する。
+  const morePromise = fetchFeed(src, "alice", "more", { existingIds: new Set(["99"]) });
+  await new Promise((r) => setTimeout(r, 40));
+  net?.emit("message", {}, "Network.responseReceived", {
+    requestId: "more-feed",
+    response: {
+      status: 200,
+      mimeType: "application/json",
+      url: "https://api.x.com/graphql/h/HomeLatestTimelineQuery",
+    },
+  });
+  net?.emit("message", {}, "Network.loadingFinished", { requestId: "more-feed", encodedDataLength: 300 });
+  const more = await morePromise;
+  expect(more.error).toBeUndefined();
+  expect(more.posts).toMatchObject([{ id: "100", text: "続きの投稿" }]);
+  expect(more.moreStopped).toBe(false);
+  expect(sentEvents.some((e) => (e as { type?: string }).type === "mouseWheel")).toBe(true);
+
+  // 429 応答を受けたらクールダウンに入り、直後の再要求は X へアクセスせず即返却する。
+  const limitedPromise = fetchFeed(src, "alice", "refresh");
+  await new Promise((r) => setTimeout(r, 20));
+  net?.emit("message", {}, "Network.responseReceived", {
+    requestId: "rate-limited",
+    response: {
+      status: 429,
+      mimeType: "application/json",
+      headers: { "retry-after": "60" },
+      url: "https://api.x.com/graphql/h/HomeLatestTimelineQuery",
+    },
+  });
+  const limited = await limitedPromise;
+  expect(limited.errorCode).toBe("rate_limit");
+  expect(limited.retryAt).toBeGreaterThan(Date.now());
+  expect(cooldowns.has("auto1")).toBe(true);
+
+  const blocked = await fetchFeed(src, "alice", "refresh");
+  expect(blocked.errorCode).toBe("rate_limit");
 });

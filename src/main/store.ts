@@ -63,8 +63,11 @@ export class Store {
         if (!posts.length && f.posts.length && !f.profile) f.updated = 0;
         const expired = f.profile && now - f.profile.fetched > 604800000;
         if (expired) delete f.profile;
-        if (expired || posts.length !== f.posts.length)
-          this.put(String(row.k), { ...f, posts: merge([], posts) });
+        if (expired || posts.length !== f.posts.length) {
+          const feedKey = String(row.k);
+          const preserveOrder = feedKey.includes(":おすすめ:") || feedKey.includes(":フォロー中:");
+          this.put(feedKey, { ...f, posts: merge([], posts, preserveOrder ? "append" : "time") });
+        }
       }
     }
   }
