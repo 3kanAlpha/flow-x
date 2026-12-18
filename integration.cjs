@@ -30,9 +30,15 @@ async function main() {
         if (ses.protocol.isProtocolHandled("https")) return;
         const number = ++sessions;
         ses.protocol.handle("https", (req) => {
+          if (number === 2 && new URL(req.url).pathname === "/i/status/987") {
+            return new Response(
+              '<!doctype html><html lang="ja"><body><nav><a href="/second">プロフィール</a></nav><main><article><div><a href="/parent_u">親ユーザー</a><span>@parent_u</span><a href="/parent_u/status/986"><time datetime="2026-01-01T11:00:00Z">2時間</time></a></div><div lang="ja">親ポスト本文</div></article><article><div><a href="/mock">MockUser</a><span>@mock</span><a href="/mock/status/987"><time datetime="2026-01-01T12:00:00Z">1時間</time></a></div><div lang="ja">Second account post</div></article><article><div><a href="/reply1">返信者1</a><span>@reply1</span><a href="/reply1/status/993"><time datetime="2026-01-01T12:05:00Z">55分</time></a></div><div lang="ja">x-web通常リプライ</div></article><article><div><a href="/adv1">広告主1</a><span>@adv1</span><button type="button"><span>広告</span></button></div><div lang="ja">x-webボタン広告</div><a href="/adv1/status/994">詳細</a></article><article><div><a href="/adv2">広告主2</a><span>@adv2</span><div><span>広</span><span>告</span></div></div><div lang="ja">x-web分割広告</div><a href="/adv2/status/995">詳細</a></article><article><div><a href="/adv3">広告主3</a><span>@adv3 · 広告</span></div><div lang="ja">x-webヘッダ広告</div><a href="/adv3/status/996">詳細</a></article><div><div><span>プロモーション</span></div><article><div><a href="/adv4">広告主4</a><span>@adv4</span></div><div lang="ja">x-web外側ラベル広告</div><a href="/adv4/status/997">詳細</a></article></div><article><div><a href="/Starlink">Starlink</a><span>@Starlink</span></div><div lang="ja">x-webウェブサイトカード広告</div><div><a href="https://starlink.com/order"><div>今すぐ注文</div><div>starlink.comからの広告</div></a><a href="https://starlink.com/order">starlink.com</a></div><a href="/Starlink/status/1001">詳細</a><div role="group"><button aria-label="11 件の返信">11</button><button aria-label="15 件のリポスト">15</button><button aria-label="502 件のいいね">502</button></div></article><article><div><a href="/adv_en">EnglishAd</a><span>@adv_en</span></div><div lang="en">x-web english card ad</div><div><a href="https://example.org/buy"><div>Order now</div><div>Ad from example.org</div></a></div><a href="/adv_en/status/1002">link</a></article><article><div><div><a href="/normal_adname">広告</a></div><span>@normal_adname</span><a href="/normal_adname/status/998"><time datetime="2026-01-01T12:10:00Z">50分</time></a></div><div lang="ja">表示名が広告の通常リプライ</div></article><article><div><a href="/normal_adbody">一般ユーザー</a><span>@normal_adbody</span><a href="/normal_adbody/status/999"><time datetime="2026-01-01T12:12:00Z">48分</time></a></div><div lang="ja">広告</div></article><h3>さらに見つける</h3><article><div><a href="/other_u">別ユーザー</a><span>@other_u</span><a href="/other_u/status/1000"><time datetime="2026-01-01T12:15:00Z">45分</time></a></div><div lang="ja">関連する別ポスト</div></article></main></body></html>',
+              { headers: { "content-type": "text/html; charset=utf-8" } },
+            );
+          }
           if (number === 2 && new URL(req.url).pathname === "/home" && ++secondVisits > 1) {
             return new Response(
-              '<main><span role="tab" aria-selected="true">For you</span><article><div role="link"><img src="https://pbs.twimg.com/profile_images/1/a.jpg"><span>MockUser</span><span>@mock</span></div><a href="/mock/status/987"><time datetime="2026-01-01T12:00:00Z">now</time></a><div data-testid="tweetText">Second account post</div><div role="link"><a href="/mock/status/987/photo/1"><img src="https://pbs.twimg.com/media/m1.jpg"></a></div><div role="group" aria-label="7 replies, 213 reposts, 1,234 views"><button aria-label="123 likes"></button></div></article><article><a href="/mock/status/988">ad</a><span>Ad</span><p>Test promotion</p></article><article><span>固定</span><div><a href="/mock">MockUser</a><span>@mock</span><span>·</span><a href="/mock/status/990">1時間</a></div><div>自己引用コメント</div><div role="article"><div><span>引用表示名</span></div><div><span>@mock</span><span>·</span><a href="/mock/status/989">3日前</a></div><div>引用元の投稿</div></div><div role="group"><span>5</span><span>12</span></div></article><article><div><a href="/mock">MockUser</a><span>@mock</span><span>·</span><a href="/mock/status/991">8月28日</a></div><div>ASIOの無音バグを修正しました<br>実装の都合上Windows専用です</div><div><a href="https://t.co/gh123" target="_blank"><img src="https://pbs.twimg.com/card_img/991/release.jpg"><div>Release Pre 0.5.0 (Hotfix) · example/repo</div></a><a href="https://t.co/gh123" target="_blank">github.comから</a></div><div role="group"><button aria-label="0 replies">0</button><button aria-label="0 reposts">0</button><button aria-label="0 likes">0</button></div></article><article><div><a href="/mock">MockUser</a><span>@mock</span><span>·</span><a href="/mock/status/992">8月29日</a></div><div>詳しくはこちら <a href="https://t.co/inline1">example.com/inline</a> です</div><div role="group"><button aria-label="1 replies">1</button></div></article></main>',
+              '<!doctype html><html lang="ja"><body><main><span role="tab" aria-selected="true">For you</span><article><div role="link"><img src="https://pbs.twimg.com/profile_images/1/a.jpg"><span>MockUser</span><span>@mock</span></div><a href="/mock/status/987"><time datetime="2026-01-01T12:00:00Z">now</time></a><div data-testid="tweetText">Second account post</div><div role="link"><a href="/mock/status/987/photo/1"><img src="https://pbs.twimg.com/media/m1.jpg"></a></div><div role="group" aria-label="7 replies, 213 reposts, 1,234 views"><button aria-label="123 likes"></button></div></article><article><a href="/mock/status/988">ad</a><span>Ad</span><p>Test promotion</p></article><article><span>固定</span><div><a href="/mock">MockUser</a><span>@mock</span><span>·</span><a href="/mock/status/990">1時間</a></div><div>自己引用コメント</div><div role="article"><div><span>引用表示名</span></div><div><span>@mock</span><span>·</span><a href="/mock/status/989">3日前</a></div><div>引用元の投稿</div></div><div role="group"><span>5</span><span>12</span></div></article><article><div><a href="/mock">MockUser</a><span>@mock</span><span>·</span><a href="/mock/status/991">8月28日</a></div><div>ASIOの無音バグを修正しました<br>実装の都合上Windows専用です</div><div><a href="https://t.co/gh123" target="_blank"><img src="https://pbs.twimg.com/card_img/991/release.jpg"><div>Release Pre 0.5.0 (Hotfix) · example/repo</div></a><a href="https://t.co/gh123" target="_blank">github.comから</a></div><div role="group"><button aria-label="0 replies">0</button><button aria-label="0 reposts">0</button><button aria-label="0 likes">0</button></div></article><article><div><a href="/mock">MockUser</a><span>@mock</span><span>·</span><a href="/mock/status/992">8月29日</a></div><div>詳しくはこちら <a href="https://t.co/inline1">example.com/inline</a> です</div><div role="group"><button aria-label="1 replies">1</button></div></article></main></body></html>',
               { headers: { "content-type": "text/html; charset=utf-8" } },
             );
           }
@@ -319,6 +325,27 @@ async function main() {
       .getByText("Release Pre 0.5.0 (Hotfix) · example/repo", { exact: true })
       .waitFor();
     await p.locator(".column").last().locator(".linkCard").getByText("github.com", { exact: true }).waitFor();
+
+    // x-web相当のポスト詳細（<html lang="ja">下）で、リプライ一覧に広告が混ざらず通常リプライのみ表示されることを検証する。
+    await p.locator(".column").last().getByText("Second account post", { exact: true }).click();
+    await p.locator(".detail").getByText("x-web通常リプライ", { exact: true }).waitFor({ timeout: 15000 });
+    await p.locator(".detail").getByText("表示名が広告の通常リプライ", { exact: true }).waitFor();
+    await p.locator(".detail").getByText("@normal_adbody", { exact: true }).waitFor();
+    const detailText = await p.locator(".detail").innerText();
+    for (const forbidden of [
+      "親ポスト本文",
+      "x-webボタン広告",
+      "x-web分割広告",
+      "x-webヘッダ広告",
+      "x-web外側ラベル広告",
+      "x-webウェブサイトカード広告",
+      "x-web english card ad",
+      "関連する別ポスト",
+    ]) {
+      if (detailText.includes(forbidden))
+        throw Error(`x-webポスト詳細に不要な投稿が混入しました: ${forbidden}\n${detailText}`);
+    }
+    await click("閉じる");
 
     // 読み込み失敗時もキャッシュを残してエラー表示し、「X画面で確認」を押したときだけ可視ウィンドウを開く。
     await p.locator(".column").nth(1).getByRole("button", { name: "更新", exact: true }).click();

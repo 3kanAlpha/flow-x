@@ -33,5 +33,5 @@ Flow は X 固有の差分を Main 側のアダプター（[x.ts](../src/main/x.
    `legacy` 形式と `details` / `counts` / `media_entities2` / `profile_bio` / `verification` 形式の双方を共通の `Post` / `Profile` 型に正規化する。
 5. **通知の空一覧判定と表示補完**（[posts.ts](../src/main/posts.ts)・[x.ts](../src/main/x.ts)）  
    `viewer_v2.user_results.result.notification_timeline` のカーソル応答（`entry_id` / `TimelineTimelineCursor`）を認識し、差分 0 件で画面に通知が表示されている場合は `[data-testid="notification"]` に加えて `main` 内の `article` / `[role="article"]` からも補完する。
-6. **ポスト詳細の返信待機と画面補完**（[x.ts](../src/main/x.ts)・[visible.ts](../src/main/visible.ts)・[posts.ts](../src/main/posts.ts)）  
-   `TweetResultByRestId` は対象ポスト単体の補助応答として扱い、`TweetDetail` の到着を待ってから完了する。`x-web` のように `TweetDetail` が発生しない場合は、表示済み DOM から対象ポスト以前（親ポスト）と「さらに見つける / 関連するポスト」以降の関連投稿を除いた対象ポスト＋返信を抽出して補完する。`TweetDetail` の `RelatedTweet` / 区切りラベル以降も同様に除外する。
+6. **ポスト詳細の返信待機と画面補完・広告除外**（[x.ts](../src/main/x.ts)・[visible.ts](../src/main/visible.ts)・[posts.ts](../src/main/posts.ts)・[thread.ts](../src/renderer/src/thread.ts)）  
+   `TweetResultByRestId` は対象ポスト単体の補助応答として扱い、`TweetDetail` の到着を待ってから完了する。`x-web` のように `TweetDetail` が発生しない場合は、表示済み DOM から対象ポスト以前（親ポスト）、返信間に差し込まれる広告、および「さらに見つける / 関連するポスト」以降の関連投稿を除いた対象ポスト＋返信を抽出して補完する。DOM 側の広告判定は `<html lang="...">` 等の祖先要素に干渉されず、カード内の本文・投稿者名・引用・リンクカードを除いた範囲で `広告` / `Ad` / `プロモーション` / `Promoted` / `Sponsored` 表記や広告属性を識別する。`TweetDetail` の `RelatedTweet` / 区切りラベル以降や広告も同様に除外する。

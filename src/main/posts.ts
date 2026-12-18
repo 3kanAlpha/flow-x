@@ -479,6 +479,14 @@ function isRelatedDividerEntry(v: unknown) {
   const entryId = str(o.entryId ?? o.entry_id);
   return /^label[-_]/i.test(entryId) && /(?:discover|related|more)/i.test(entryId);
 }
+const AD_CARD_ATTR =
+  /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+からの広告|Ads?\s+from\s+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)$/i;
+function isAdCard(card: LinkCard | undefined) {
+  if (!card) return false;
+  return [card.title, card.description, card.domain].some(
+    (v) => !!v && v.split(/\r?\n/).some((line) => AD_CARD_ATTR.test(line.trim())),
+  );
+}
 export function parse(payload: unknown) {
   const found = new Map<string, Post>();
   function visit(v: unknown, depth: number, ad = false, pinned = false, inThread = false) {
@@ -492,16 +500,27 @@ export function parse(payload: unknown) {
     }
     const o = v as Record<string, unknown>;
     if (isRelatedConversationNode(o)) return;
+    const entryId = str(o.entryId ?? o.entry_id);
+    const eventInfo = obj(o.clientEventInfo ?? obj(o.content).clientEventInfo);
     const promoted =
       ad ||
       !!o.promotedMetadata ||
       !!o.promoted_metadata ||
-      /^promoted[-_]/i.test(str(o.entryId ?? o.entry_id));
+      !!o.promotedContent ||
+      !!o.promoted_content ||
+      !!o.adMetadata ||
+      !!o.ad_metadata ||
+      /(?:^|[-_])promoted(?:[-_]|$)/i.test(entryId) ||
+      o.__typename === "TimelinePromotedTweet" ||
+      str(o.itemType) === "TimelinePromotedTweet" ||
+      /^Promoted$/i.test(str(o.tweetDisplayType ?? o.tweet_display_type ?? o.displayType)) ||
+      /(?:^|[-_])promoted(?:[-_]|$)/i.test(str(eventInfo.component)) ||
+      /(?:^|[-_])promoted(?:[-_]|$)/i.test(str(eventInfo.element));
     const isPinned =
       pinned ||
       o.type === "TimelinePinEntry" ||
       o.__typename === "TimelinePinEntry" ||
-      /^pin[-_]/i.test(str(o.entryId ?? o.entry_id));
+      /^pin[-_]/i.test(entryId);
     if (o.itemType === "TimelineNotification" || o.__typename === "TimelineNotification") {
       const inner = obj(o.notification);
       const text =
@@ -524,12 +543,26 @@ export function parse(payload: unknown) {
     }
     if (o.__typename === "Tweet" || o.__typename === "TweetWithVisibilityResults") {
       const p = post(o);
-      if (p) found.set(p.id, { ...p, ad: promoted, pinned: isPinned || undefined });
+      if (p) {
+        const prev = found.get(p.id);
+        found.set(p.id, {
+          ...p,
+          ad: !!(prev?.ad || promoted || isAdCard(p.card)),
+          pinned: isPinned || prev?.pinned || undefined,
+        });
+      }
       return;
     }
     if (o.tweet_results || o.tweetResult) {
       const p = post(obj(o.tweet_results ?? o.tweetResult).result);
-      if (p) found.set(p.id, { ...p, ad: promoted, pinned: isPinned || undefined });
+      if (p) {
+        const prev = found.get(p.id);
+        found.set(p.id, {
+          ...p,
+          ad: !!(prev?.ad || promoted || isAdCard(p.card)),
+          pinned: isPinned || prev?.pinned || undefined,
+        });
+      }
       return;
     }
     for (const [k, item] of Object.entries(o)) {

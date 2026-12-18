@@ -261,6 +261,24 @@ it("ポスト詳細の画面読み取りから親ポストと関連投稿を除�
         photos: [],
       },
       {
+        id: "35",
+        user: "advertiser",
+        name: "広告主",
+        text: "返信間に差し込まれた広告",
+        time: "",
+        ad: true,
+        photos: [],
+      },
+      {
+        id: "36",
+        user: "reply_user_2",
+        name: "返信2",
+        text: "広告の後に続く返信",
+        time: "8分",
+        reply: "focal_user",
+        photos: [],
+      },
+      {
         id: "40",
         user: "related_user",
         name: "関連",
@@ -276,6 +294,13 @@ it("ポスト詳細の画面読み取りから親ポストと関連投稿を除�
   expect(posts[2].text).toBe("@other_user 返信本文");
   const sliced = slicePostDetailVisible(posts, "20", relatedIds);
   expect(sliced.hasFocal).toBe(true);
-  expect(sliced.posts.map((p) => p.id)).toEqual(["20", "30"]);
+  expect(sliced.posts.map((p) => p.id)).toEqual(["20", "30", "36"]);
   expect(slicePostDetailVisible(posts, "999", relatedIds)).toEqual({ posts: [], hasFocal: false });
+  // 対象ポスト自身が広告であっても対象ポスト自体は維持する
+  const focalAd = slicePostDetailVisible(
+    posts.map((p) => (p.id === "20" ? { ...p, ad: true } : p)),
+    "20",
+    relatedIds,
+  );
+  expect(focalAd.posts.map((p) => p.id)).toEqual(["20", "30", "36"]);
 });

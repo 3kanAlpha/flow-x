@@ -546,6 +546,137 @@ export const visibleScript = String.raw`(()=>{
  }
  const root=document.querySelector('main,[role="main"]')||document.body
  const selected=root.querySelector('[role="tab"][aria-selected="true"],[role="tab"][data-state="active"],[role="tablist"] [aria-current="page"]')
+ const zeroWidthRe=/[\u200B-\u200D\uFEFF\u00AD]/g
+ const adLabelRe=/^(?:[·・]\s*)?(?:広告|プロモーション|スポンサー|Ad|Promoted|Sponsored)(?:\s*[·・])?$/i
+ const adFromDomainRe=/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+からの広告|Ads?\s+from\s+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)$/i
+ const adPromotedByRe=/^(?:.+によるプロモーション|プロモーション[:：]\s*.+|[^。、！？\s]{1,40}からの広告|(?:Promoted|Sponsored|Ad)\s+by\s+.+|Ads?\s+from\s+\S+)$/i
+ const adAriaRe=/^(?:広告|広告について|この広告について|この広告が表示される理由|プロモーション|Ad|Ads?|About this ad|Why this ad\??|Promoted(?: Post| Tweet)?|Sponsored)$/i
+ const adInfoHrefRe=/^https:\/\/(?:(?:www\.)?(?:x|twitter)\.com\/i\/ads(?:\/|$|\?)|help\.(?:x|twitter)\.com\/(?:[^/]+\/)?using-(?:x|twitter)\/promoted-ads(?:\/|$|\?)|(?:ads|business)\.(?:x|twitter)\.com(?:\/|$|\?))/i
+ function cleanAdText(s){
+  return (s||'').replace(zeroWidthRe,'').replace(/\s+/g,' ').trim()
+ }
+ function hasAdAttributionLine(raw){
+  if(!raw)return false
+  for(const part of String(raw).split(/\r?\n/)){
+   const line=cleanAdText(part)
+   if(!line||line.length>80)continue
+   if(adFromDomainRe.test(line)||adPromotedByRe.test(line))return true
+  }
+  return false
+ }
+ function isAtAdHeader(text,user){
+  const lower=text.toLowerCase()
+  const at='@'+user.toLowerCase()
+  const idx=lower.indexOf(at)
+  if(idx<0)return false
+  const after=text.slice(idx+at.length)
+  if(!after||!/^[\s·・]/.test(after))return false
+  const rest=after.replace(/^[\s·・]+/,'').trim()
+  return adLabelRe.test(rest)
+ }
+ function findSingleCardScope(card){
+  let scope=card
+  let parent=card.parentElement
+  for(let depth=0;depth<2&&parent&&parent!==root;depth++,parent=parent.parentElement){
+   const otherArticle=Array.from(parent.querySelectorAll('article,[role="article"],[data-testid="tweet"]'))
+    .some(el=>!inEl(el,card)&&!inEl(card,el))
+   if(otherArticle)break
+   const otherStatus=Array.from(parent.querySelectorAll('a[href*="/status/"]'))
+    .some(a=>!inEl(a,card))
+   if(otherStatus)break
+   scope=parent
+  }
+  return scope
+ }
+ function isAdCard(card,user,quoteEl,cardInfo){
+  const quoteSkips=quoteEl?[quoteEl]:[]
+  const linkCardNodes=cardInfo?.nodes||[]
+  const skips=[...quoteSkips,...linkCardNodes]
+  if(card.closest('[data-testid="placementTracking"],[data-testid="promotedIndicator"]'))return true
+  const scope=findSingleCardScope(card)
+  if(scope!==card&&scope.matches('[data-testid="placementTracking"],[data-testid="promotedIndicator"]'))return true
+  for(const marker of scope.querySelectorAll('[data-testid="placementTracking"],[data-testid="promotedIndicator"],[data-testid*="promoted" i]')){
+   if(!inAny(marker,quoteSkips))return true
+  }
+  // 自身のリンクカード内にある「example.comからの広告 / Ad from example.com」等の広告帰属表記を検査する。
+  if(cardInfo?.card){
+   if(hasAdAttributionLine(cardInfo.card.description)||hasAdAttributionLine(cardInfo.card.title)||hasAdAttributionLine(cardInfo.card.domain))return true
+  }
+  for(const node of linkCardNodes){
+   if(inAny(node,quoteSkips))continue
+   if(hasAdAttributionLine(typeof node.innerText==='string'?node.innerText:node.textContent))return true
+   const cardEls=[node,...Array.from(node.querySelectorAll('span,div,p,a,button,[role="button"],svg,img'))]
+   for(const el of cardEls){
+    if(inAny(el,quoteSkips))continue
+    if(el.tagName==='A'&&el.href&&adInfoHrefRe.test(el.href))return true
+    const aria=cleanAdText(el.getAttribute('aria-label')||el.getAttribute('title')||el.getAttribute('alt')||'')
+    if(aria&&adAriaRe.test(aria))return true
+   }
+  }
+  // カード内の本文要素だけを特定する（html[lang] 等の祖先要素に誤一致させない）。
+  const bodyEls=[]
+  for(const el of card.querySelectorAll('[data-testid="tweetText"]')){
+   if(!inAny(el,skips))bodyEls.push(el)
+  }
+  const isPureBody=el=>el!==card&&!inAny(el,skips)&&!containsAny(el,skips)&&!el.closest(excludeSel)&&!el.querySelector('time,[role="group"],img[src*="profile_images"],a[href*="/status/"]')
+  if(!bodyEls.length){
+   for(const el of card.querySelectorAll('[lang]')){
+    if(isPureBody(el))bodyEls.push(el)
+   }
+  }
+  if(!bodyEls.length){
+   const pCandidates=Array.from(card.querySelectorAll('p')).filter(isPureBody)
+   const nonAdP=pCandidates.filter(el=>{
+    const t=cleanAdText(typeof el.innerText==='string'?el.innerText:el.textContent)
+    return t&&!adLabelRe.test(t)&&!adFromDomainRe.test(t)&&!adPromotedByRe.test(t)
+   })
+   if(nonAdP.length)bodyEls.push(...nonAdP)
+   else if(pCandidates.length===1&&card.querySelector('time'))bodyEls.push(pCandidates[0])
+  }
+  // 表示名が「広告」「Ad」の一般ユーザーによる誤検知を防ぐため、投稿者名・プロフィールリンク領域を除外する。
+  const userLower='/'+user.toLowerCase()
+  const authorEls=[]
+  for(const el of card.querySelectorAll('[data-testid="User-Name"],[data-testid="UserName"]')){
+   if(!inAny(el,skips))authorEls.push(el)
+  }
+  for(const a of card.querySelectorAll('a[href]')){
+   if(inAny(a,skips))continue
+   if(a.origin==='https://x.com'&&a.pathname.toLowerCase()===userLower)authorEls.push(a)
+  }
+  const ignoredContainers=[...skips,...bodyEls,...authorEls]
+  const groupEls=Array.from(card.querySelectorAll('[role="group"]')).filter(el=>!inAny(el,skips))
+  for(const el of scope.querySelectorAll('span,div,p,a,button,[role="button"],svg,img')){
+   if(el===scope||el===card)continue
+   if(inAny(el,ignoredContainers)||containsAny(el,skips)||containsAny(el,bodyEls)||containsAny(el,groupEls))continue
+   if(containsAny(el,authorEls)){
+    const text=cleanAdText(typeof el.innerText==='string'?el.innerText:el.textContent)
+    if(text&&text.length<=80&&isAtAdHeader(text,user))return true
+    continue
+   }
+   if(el.tagName==='A'&&el.href&&adInfoHrefRe.test(el.href))return true
+   const aria=cleanAdText(el.getAttribute('aria-label')||el.getAttribute('title')||el.getAttribute('alt')||'')
+   if(aria&&adAriaRe.test(aria))return true
+   if(el.tagName==='IMG')continue
+   if(el.tagName==='SVG'||el.tagName==='svg'){
+    const svgTitle=cleanAdText(el.querySelector('title')?.textContent||'')
+    if(svgTitle&&adAriaRe.test(svgTitle))return true
+    continue
+   }
+   if(el.querySelector('article,[role="article"],[data-testid="tweet"],[role="group"],img[src*="profile_images"]'))continue
+   if(el.childElementCount>12)continue
+   const rawText=typeof el.innerText==='string'?el.innerText:el.textContent
+   if(hasAdAttributionLine(rawText))return true
+   const text=cleanAdText(rawText)
+   if(!text||text.length>60)continue
+   if(adLabelRe.test(text)||isAtAdHeader(text,user))return true
+  }
+  // ヘッダ行が投稿者領域と同一要素にまとまっている場合の @user · 広告 表記も検査する。
+  for(const el of authorEls){
+   const text=cleanAdText(typeof el.innerText==='string'?el.innerText:el.textContent)
+   if(text&&text.length<=80&&isAtAdHeader(text,user))return true
+  }
+  return false
+ }
  const links=Array.from(root.querySelectorAll('a[href*="/status/"]'))
  const cards=new Set()
  const rows=[]
@@ -583,8 +714,7 @@ export const visibleScript = String.raw`(()=>{
   const replyLine=cardLines.slice(0,8).find(l=>/^(返信先[:：]|Replying to)/i.test(l))||''
   const reply=replyLine.match(/@([A-Za-z0-9_]{1,15})/)?.[1]||''
   const pinned=!!Array.from(card.querySelectorAll('[data-testid="socialContext"],span,div')).find(el=>!inAny(el,skips)&&!el.closest('[data-testid="tweetText"]')&&el.childElementCount===0&&pinnedRe.test((el.innerText||'').trim()))
-  const ad=!!card.closest('[data-testid="placementTracking"]')||!!card.querySelector('[data-testid="placementTracking"],[data-testid="promotedIndicator"]')||
-   Array.from(card.querySelectorAll('span')).some(el=>!inAny(el,skips)&&!el.closest('[data-testid="tweetText"],[lang],a,button,[data-testid="User-Name"]')&&/^(広告|プロモーション|Ad|Promoted|Sponsored)$/i.test(el.innerText?.trim()))
+  const ad=isAdCard(card,match[1],quoteEl,cardInfo)
   const avatar=readAvatars(card,1)[0]
   cardNodes.push(card)
   rows.push({ad,pinned,stats,id:match[2],user:match[1],name:name||match[1],text:body.slice(0,30000),time,...(reply?{reply}:{}),avatar,photos,quote,card:cardInfo.card})
@@ -896,7 +1026,7 @@ export function visiblePosts(raw: unknown) {
 }
 
 // ポスト詳細の画面表示は「親ポスト → 対象ポスト → 返信 → 関連する投稿」の順に並ぶため、
-// 対象ポスト以降から関連投稿を除いて取り出す。
+// 対象ポスト以降から返信間に差し込まれる広告と関連投稿を除いて取り出す。
 export function slicePostDetailVisible(
   posts: Post[],
   focalId: string,
@@ -907,6 +1037,7 @@ export function slicePostDetailVisible(
   const result: Post[] = [];
   for (const p of posts.slice(idx)) {
     if (p.id !== focalId && relatedIds?.has(p.id)) break;
+    if (p.id !== focalId && p.ad) continue;
     result.push(p);
   }
   return { posts: result, hasFocal: true };

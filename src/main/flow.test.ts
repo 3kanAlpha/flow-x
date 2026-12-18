@@ -513,10 +513,35 @@ describe("X応答の正規化", () => {
     for (const meta of [
       { promoted_metadata: {} },
       { promotedMetadata: {} },
+      { promotedContent: {} },
+      { promoted_content: {} },
+      { adMetadata: {} },
       { entry_id: "promoted-tweet-42" },
+      { entryId: "conversationthread-801-promoted-tweet-42" },
+      { tweetDisplayType: "Promoted" },
+      { clientEventInfo: { component: "promoted_tweet" } },
     ]) {
       expect(parse({ ...meta, content: item })[0].ad).toBe(true);
     }
+    const cardAd = parse({
+      tweet_results: {
+        result: {
+          ...tweet,
+          card: {
+            legacy: {
+              name: "summary_large_image",
+              url: "https://t.co/starlink",
+              binding_values: [
+                { key: "title", value: { string_value: "今すぐ注文" } },
+                { key: "description", value: { string_value: "starlink.comからの広告" } },
+                { key: "vanity_url", value: { string_value: "starlink.com" } },
+              ],
+            },
+          },
+        },
+      },
+    });
+    expect(cardAd[0].ad).toBe(true);
     expect(parse(item)[0].ad).toBe(false);
   });
   it("同一IDは新しい情報を優先する", () => {

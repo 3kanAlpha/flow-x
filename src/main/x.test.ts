@@ -253,11 +253,12 @@ vi.mock("electron", () => ({
         if (code !== readIdentity && this.url.endsWith("/status/600")) {
           return {
             selected: "",
-            links: 4,
-            articles: 4,
+            links: 5,
+            articles: 5,
             rows: [
               { id: "599", user: "parent", name: "Parent", text: "親ポスト", time: "2時間", photos: [] },
               { id: "600", user: "author", name: "Author", text: "x-web対象ポスト", time: "1時間", photos: [] },
+              { id: "650", user: "advertiser", name: "Advertiser", text: "x-web広告", time: "", ad: true, photos: [] },
               {
                 id: "601",
                 user: "replier",
@@ -282,9 +283,12 @@ vi.mock("electron", () => ({
         if (code !== readIdentity && this.url.endsWith("/status/602")) {
           return {
             selected: "",
-            links: 1,
-            articles: 1,
-            rows: [{ id: "602", user: "author", name: "Author", text: "返信なしポスト", time: "1時間", photos: [] }],
+            links: 2,
+            articles: 2,
+            rows: [
+              { id: "602", user: "author", name: "Author", text: "返信なしポスト", time: "1時間", photos: [] },
+              { id: "651", user: "advertiser", name: "Advertiser", text: "返信なしに混ざる広告", time: "", ad: true, photos: [] },
+            ],
           };
         }
         return code === readIdentity

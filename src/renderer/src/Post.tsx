@@ -34,6 +34,7 @@ import {
   toast,
   useApp,
 } from "./state";
+import { thread } from "./thread";
 import { hideUrlTooltip, isUrlTooltipTracking, scheduleUrlTooltip } from "./UrlTooltip";
 export const external = (url: string) => run({ type: "open", url });
 export function copy(t: string) {
@@ -444,31 +445,6 @@ export function Card({ p, account, quote = false }: { p: Post; account: string; 
     </article>
   );
 }
-function thread(posts: Post[], root: string) {
-  const children = new Map<string, Post[]>();
-  for (const p of posts) {
-    if (p.id === root) continue;
-    // GraphQL取得済みなのに返信先ID(parent)がない投稿は独立した関連投稿のため返信ツリーから除外する。
-    if (!p.visibleOnly && !p.parent) continue;
-    const parent = p.parent || root;
-    const group = children.get(parent) ?? [];
-    group.push(p);
-    children.set(parent, group);
-  }
-  const seen = new Set([root]);
-  const result: { post: Post; depth: number }[] = [];
-  function visit(id: string, depth: number) {
-    if (depth > 60) return;
-    for (const post of children.get(id) ?? []) {
-      if (seen.has(post.id)) continue;
-      seen.add(post.id);
-      result.push({ post, depth });
-      visit(post.id, depth + 1);
-    }
-  }
-  visit(root, 0);
-  return result;
-}
 function ProfileCard({
   account,
   value,
@@ -554,12 +530,7 @@ export function DetailPanel() {
   const fetchedFocal = feed?.posts.find((p) => p.id === d.post?.id);
   const focal =
     fetchedFocal && (!fetchedFocal.visibleOnly || !d.post || d.post.visibleOnly) ? fetchedFocal : d.post;
-  const replies = d.user
-    ? []
-    : thread(
-        (feed?.posts ?? []).filter((p) => !config.filter.ads || !p.ad),
-        d.post?.id ?? "",
-      );
+  const replies = d.user ? [] : thread(feed?.posts ?? [], d.post?.id ?? "");
   return (
     <aside className="detail">
       <header>
