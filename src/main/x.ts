@@ -4,6 +4,7 @@ import { confirmationCandidate, readIdentity, resolveAvatar, resolveIdentity } f
 import { emptyNotifications, parse, parseProfile } from "./posts";
 import {
   notificationScript,
+  showOriginalScript,
   slicePostDetailVisible,
   visibleNotifications,
   visiblePosts,
@@ -21,6 +22,7 @@ export const fetchPolicy = {
   postReplyGraceMs: 1800,
   postVisibleRetryMs: 1200,
   profilePostWaitMs: 4500,
+  originalRevealWaitMs: 280,
   moreWaitMs: 6500,
   maxCatchupSteps: 4,
   scrollTickMinMs: 70,
@@ -796,6 +798,18 @@ async function scrollNaturally(win: BrowserWindow) {
   return { beforeY: before.scrollY, afterY: after.scrollY, beforeH: before.scrollHeight, afterH: after.scrollHeight };
 }
 
+async function revealOriginalPosts(win: BrowserWindow, s: Source) {
+  if (win.isDestroyed() || !onTarget(s, win.webContents.getURL())) return 0;
+  const res = (await win.webContents
+    .executeJavaScriptInIsolatedWorld(1001, [{ code: showOriginalScript }])
+    .catch(() => undefined)) as { clicked?: number } | undefined;
+  const clicked = typeof res?.clicked === "number" ? res.clicked : 0;
+  if (clicked > 0 && !win.isDestroyed() && fetchPolicy.originalRevealWaitMs > 0) {
+    await sleep(fetchPolicy.originalRevealWaitMs);
+  }
+  return clicked;
+}
+
 async function verifyAccount(
   win: BrowserWindow,
   expected: string,
@@ -905,6 +919,8 @@ async function loadPage(entry: PoolEntry, expected: string): Promise<FetchResult
         for (const wait of [650, 550, 550]) {
           await sleep(wait);
           if (entry.win.isDestroyed() || !onTarget(s, wc.getURL())) break;
+          await revealOriginalPosts(entry.win, s);
+          if (entry.win.isDestroyed() || !onTarget(s, wc.getURL())) break;
           const raw = await wc
             .executeJavaScriptInIsolatedWorld(1001, [{ code: notificationScript }])
             .catch(() => undefined);
@@ -932,12 +948,15 @@ async function loadPage(entry: PoolEntry, expected: string): Promise<FetchResult
       if (feedComplete || profileComplete) {
         if (profilePage && !collector.posts.length && !triedVisible && onTarget(s, wc.getURL())) {
           triedVisible = true;
-          const dom = await wc
-            .executeJavaScriptInIsolatedWorld(1001, [{ code: visibleScript }])
-            .catch(() => undefined);
-          if (dom) {
-            const page = visiblePosts(dom);
-            if ((!page.kind || page.kind === expectedTab) && page.posts.length) collector.posts.push(...page.posts);
+          await revealOriginalPosts(entry.win, s);
+          if (!entry.win.isDestroyed() && onTarget(s, wc.getURL())) {
+            const dom = await wc
+              .executeJavaScriptInIsolatedWorld(1001, [{ code: visibleScript }])
+              .catch(() => undefined);
+            if (dom) {
+              const page = visiblePosts(dom);
+              if ((!page.kind || page.kind === expectedTab) && page.posts.length) collector.posts.push(...page.posts);
+            }
           }
         }
         break;
@@ -970,26 +989,29 @@ async function loadPage(entry: PoolEntry, expected: string): Promise<FetchResult
           }
         }
         if (onTarget(s, wc.getURL())) {
-          const dom = await wc
-            .executeJavaScriptInIsolatedWorld(1001, [{ code: visibleScript }])
-            .catch(() => undefined);
-          if (dom) {
-            const page = visiblePosts(dom);
-            if (postPage && s.post) {
-              const sliced = slicePostDetailVisible(page.posts, s.post, page.relatedIds);
-              if (sliced.hasFocal) {
-                const graceElapsed = postFocalOnlyAt > 0 && now - postFocalOnlyAt >= fetchPolicy.postReplyGraceMs;
-                if (sliced.posts.length > 1 || graceElapsed) {
-                  collector.posts.push(...sliced.posts);
-                  collector.sawTargetPosts = true;
-                  break;
+          await revealOriginalPosts(entry.win, s);
+          if (!entry.win.isDestroyed() && onTarget(s, wc.getURL())) {
+            const dom = await wc
+              .executeJavaScriptInIsolatedWorld(1001, [{ code: visibleScript }])
+              .catch(() => undefined);
+            if (dom) {
+              const page = visiblePosts(dom);
+              if (postPage && s.post) {
+                const sliced = slicePostDetailVisible(page.posts, s.post, page.relatedIds);
+                if (sliced.hasFocal) {
+                  const graceElapsed = postFocalOnlyAt > 0 && now - postFocalOnlyAt >= fetchPolicy.postReplyGraceMs;
+                  if (sliced.posts.length > 1 || graceElapsed) {
+                    collector.posts.push(...sliced.posts);
+                    collector.sawTargetPosts = true;
+                    break;
+                  }
+                  if (!postFocalOnlyAt) postFocalOnlyAt = now;
                 }
-                if (!postFocalOnlyAt) postFocalOnlyAt = now;
+              } else if ((!page.kind || page.kind === expectedTab) && page.posts.length) {
+                collector.posts.push(...page.posts);
+                collector.sawTargetPosts = true;
+                break;
               }
-            } else if ((!page.kind || page.kind === expectedTab) && page.posts.length) {
-              collector.posts.push(...page.posts);
-              collector.sawTargetPosts = true;
-              break;
             }
           }
         }
@@ -1113,12 +1135,15 @@ async function scrollForMore(
       // GraphQL応答が得られない場合はDOM上の表示投稿や通知からも新規分を確認する。
       if (!collector.posts.length && !s.post) {
         if (s.kind === "通知" || s.kind === "メンション") {
-          const dom = await entry.win.webContents
-            .executeJavaScriptInIsolatedWorld(1001, [{ code: notificationScript }])
-            .catch(() => undefined);
-          if (dom) {
-            const page = visibleNotifications(dom);
-            if (page.posts.length) collector.posts.push(...page.posts);
+          await revealOriginalPosts(entry.win, s);
+          if (!entry.win.isDestroyed() && onTarget(s, entry.win.webContents.getURL())) {
+            const dom = await entry.win.webContents
+              .executeJavaScriptInIsolatedWorld(1001, [{ code: notificationScript }])
+              .catch(() => undefined);
+            if (dom) {
+              const page = visibleNotifications(dom);
+              if (page.posts.length) collector.posts.push(...page.posts);
+            }
           }
         } else if (
           s.kind === "おすすめ" ||
@@ -1126,12 +1151,15 @@ async function scrollForMore(
           s.kind === "ユーザー" ||
           s.kind === "自分の投稿"
         ) {
-          const dom = await entry.win.webContents
-            .executeJavaScriptInIsolatedWorld(1001, [{ code: visibleScript }])
-            .catch(() => undefined);
-          if (dom) {
-            const page = visiblePosts(dom);
-            if (page.posts.length) collector.posts.push(...page.posts);
+          await revealOriginalPosts(entry.win, s);
+          if (!entry.win.isDestroyed() && onTarget(s, entry.win.webContents.getURL())) {
+            const dom = await entry.win.webContents
+              .executeJavaScriptInIsolatedWorld(1001, [{ code: visibleScript }])
+              .catch(() => undefined);
+            if (dom) {
+              const page = visiblePosts(dom);
+              if (page.posts.length) collector.posts.push(...page.posts);
+            }
           }
         }
       }

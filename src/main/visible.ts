@@ -330,14 +330,163 @@ const cardHelper = String.raw`
   }
 `;
 
+const SHOW_ORIGINAL_PATTERN =
+  "^[·・\\s]*(?:原文を(?:表示|見る)|元の(?:ポスト|ツイート)を表示|(?:Show|View|See) original(?: (?:post|tweet))?)[·・\\s]*$";
+const TRANSLATION_TOGGLE_PART =
+  "(?:原文を(?:表示|見る)|元の(?:ポスト|ツイート)を表示|翻訳を(?:表示|見る|非表示)|翻訳する|(?:この)?(?:ポスト|ツイート)を翻訳|Grokで(?:(?:ポスト|ツイート)を)?翻訳|(?:Show|View|See) original(?: (?:post|tweet))?|(?:Show|View|See|Hide) translation|Translate(?: this)? (?:post|tweet)|Translate with Grok)";
+const TRANSLATION_SOURCE_PART =
+  "(?:(?:(?:Grok|Google)(?:による|により|によって|が)\\s*)?[^\\s。、！？·・（(]{1,20}(?:\\s*[（(][^）)]{1,16}[）)])?から(?:の)?(?:(?:Grok|Google)(?:による|により|によって|が))?(?:自動)?翻訳(?:済み)?(?:\\s*[（(](?:Grok|Google)[）)])?|(?:Grok|Google)(?:による|により|によって|が)翻訳(?:済み)?(?:\\s*[（(][^）)]{1,24}[）)])?|自動翻訳|(?:Auto(?:matically)?[-\\s]*)?Translated(?:\\s+from\\s+\\p{L}+(?:[-\\s]+\\p{L}+){0,2}(?:\\s*\\([\\p{L}\\s-]{1,20}\\))?(?:\\s+by\\s+(?:Grok|Google))?|\\s+by\\s+(?:Grok|Google)))";
+const TRANSLATION_PART = `(?:${TRANSLATION_SOURCE_PART}|${TRANSLATION_TOGGLE_PART})`;
+const TRANSLATION_LINE_PATTERN = `^[·・\\s]*${TRANSLATION_PART}(?:\\s*[·・]?\\s*${TRANSLATION_PART}){0,2}[·・\\s]*$`;
+const ACCOUNT_LABEL_PATTERN =
+  "^[·・\\s]*(?:(?:パロディ(?:[・、,\\s]*(?:または)?(?:解説|コメンタリー|ファン))*|解説|コメンタリー|ファン|自動化(?:された)?|自動|ボット|政府(?:機関|関連|関係者)?|政府[・、]公的機関|公的機関|公式|ビジネス|所属)の?\\s*アカウント|認証済み組織|(?:国営|政府系|公的資金による)メディア|@?[A-Za-z0-9_]{1,15}\\s*(?:による自動化|によって自動化されています)|(?:Parody(?:,\\s*commentary(?:,?\\s*(?:and|or)\\s*fan)?)?|Commentary|Fan|Automated|Government(?:-affiliated)?|Official|Business|Affiliate)\\s+account|Automated\\s+by\\s+@?[A-Za-z0-9_]{1,15}|(?:State-affiliated|Government-funded|Publicly funded)\\s+media)[·・\\s]*$";
+const SHORT_ACCOUNT_LABEL_PATTERN =
+  "^[·・\\s]*(?:パロディ(?:[・、,\\s]*(?:解説|コメンタリー|ファン))*|解説|コメンタリー|ファン|自動化|自動|政府機関|公式|Parody|Commentary|Fan|Automated|Government|Official)[·・\\s]*$";
+
+const META_ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF\u00AD]/g;
+const TRANSLATION_LINE_RE = new RegExp(TRANSLATION_LINE_PATTERN, "iu");
+const ACCOUNT_LABEL_RE = new RegExp(ACCOUNT_LABEL_PATTERN, "iu");
+
+function cleanMetaLine(raw: string) {
+  return raw.replace(META_ZERO_WIDTH_RE, "").replace(/\s+/g, " ").trim();
+}
+
+export function isTranslationMetaLine(raw: string) {
+  const text = cleanMetaLine(raw);
+  return !!text && text.length <= 100 && TRANSLATION_LINE_RE.test(text);
+}
+
+export function isAccountLabelLine(raw: string) {
+  const text = cleanMetaLine(raw);
+  return !!text && text.length <= 60 && ACCOUNT_LABEL_RE.test(text);
+}
+
+// 画面から抽出した本文の先頭・末尾に混入したアカウントラベルや翻訳UI文字列を取り除く。
+export function stripVisibleMetaLines(raw: string, stripLeadingAccountLabel = true) {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  while (lines.length) {
+    const head = lines[0];
+    if (
+      head === "·" ||
+      head === "・" ||
+      isTranslationMetaLine(head) ||
+      (stripLeadingAccountLabel && isAccountLabelLine(head))
+    )
+      lines.shift();
+    else break;
+  }
+  while (lines.length) {
+    const tail = lines[lines.length - 1];
+    if (tail === "·" || tail === "・" || isTranslationMetaLine(tail)) lines.pop();
+    else break;
+  }
+  return lines.join("\n");
+}
+
+// 自動翻訳された投稿に「原文を表示 / Show original」ボタンがある場合、表示切替だけを行って原文表示に戻す。
+export const showOriginalScript = String.raw`(()=>{
+ const root=document.querySelector('main,[role="main"]')
+ if(!root)return {clicked:0}
+ const zeroWidthRe=/[\u200B-\u200D\uFEFF\u00AD]/g
+ const showOriginalRe=new RegExp(${JSON.stringify(SHOW_ORIGINAL_PATTERN)},'iu')
+ const cards=Array.from(root.querySelectorAll('article,[role="article"],[data-testid="tweet"],[data-testid="cellInnerDiv"]'))
+  .filter(c=>!c.closest('aside,[data-testid="sidebarColumn"]'))
+ const scopes=cards.length?cards:[root]
+ const seen=new Set()
+ let clicked=0
+ for(const scope of scopes){
+  if(clicked>=60)break
+  for(const el of scope.querySelectorAll('button,[role="button"]')){
+   if(clicked>=60)break
+   if(seen.has(el))continue
+   seen.add(el)
+   if(scope===root&&el.closest('aside,[data-testid="sidebarColumn"],nav,header,[role="tablist"]'))continue
+   if(el.disabled||el.getAttribute('aria-disabled')==='true')continue
+   if(el.hasAttribute('aria-haspopup')||el.hasAttribute('aria-expanded'))continue
+   if(el.closest('a[href]'))continue
+   if(el.querySelector('button,[role="button"]'))continue
+   if(!el.getClientRects().length)continue
+   const text=(el.innerText||el.textContent||'').replace(zeroWidthRe,'').replace(/\s+/g,' ').trim()
+   if(!text||text.length>40)continue
+   if(!showOriginalRe.test(text))continue
+   el.click()
+   clicked++
+  }
+ }
+ return {clicked}
+})()`;
+
+const metaTextHelper = String.raw`
+  const metaZeroWidthRe=/[\u200B-\u200D\uFEFF\u00AD]/g
+  const translationLineRe=new RegExp(${JSON.stringify(TRANSLATION_LINE_PATTERN)},'iu')
+  const accountLabelRe=new RegExp(${JSON.stringify(ACCOUNT_LABEL_PATTERN)},'iu')
+  const shortAccountLabelRe=new RegExp(${JSON.stringify(SHORT_ACCOUNT_LABEL_PATTERN)},'iu')
+  function cleanMetaLine(s){
+   return (s||'').replace(metaZeroWidthRe,'').replace(/\s+/g,' ').trim()
+  }
+  function isTranslationMetaLine(s){
+   const t=cleanMetaLine(s)
+   return !!t&&t.length<=100&&translationLineRe.test(t)
+  }
+  function isAccountLabelLine(s){
+   const t=cleanMetaLine(s)
+   return !!t&&t.length<=60&&accountLabelRe.test(t)
+  }
+  function isShortAccountLabelLine(s){
+   const t=cleanMetaLine(s)
+   return !!t&&t.length<=30&&shortAccountLabelRe.test(t)
+  }
+  function findMetaSkips(container,skips){
+   const list=[]
+   for(const el of container.querySelectorAll('div,span,p,a,button,[role="button"]')){
+    if(el===container||inAny(el,skips)||containsAny(el,skips))continue
+    if(el.closest('[data-testid="tweetText"]'))continue
+    if(el.querySelector('article,[role="article"],[data-testid="tweet"],[role="group"],time,img[src*="profile_images"],a[href*="/status/"]'))continue
+    if(el.childElementCount>6)continue
+    const text=cleanMetaLine(el.innerText||el.textContent)
+    if(!text||text.length>100)continue
+    const testId=el.getAttribute('data-testid')||''
+    const isLabelAttr=/label|parody|automated|translat/i.test(testId)
+    const isHelpLink=el.tagName==='A'&&/^https:\/\/help\.(?:x|twitter)\.com\//i.test(el.href||'')
+    const hasIcon=!!el.querySelector('svg')
+    if(isTranslationMetaLine(text)||isAccountLabelLine(text)){
+     list.push(el)
+     continue
+    }
+    if((isLabelAttr||isHelpLink||hasIcon)&&isShortAccountLabelLine(text)){
+     list.push(el)
+    }
+   }
+   return list.filter((el,i)=>!list.some((o,j)=>i!==j&&o.contains(el)))
+  }
+  function stripMetaLines(text,stripLeadingAccountLabel){
+   const lines=(text||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
+   while(lines.length){
+    const head=lines[0]
+    if(head==='·'||head==='・'||isTranslationMetaLine(head)||(stripLeadingAccountLabel&&isAccountLabelLine(head)))lines.shift()
+    else break
+   }
+   while(lines.length){
+    const tail=lines[lines.length-1]
+    if(tail==='·'||tail==='・'||isTranslationMetaLine(tail))lines.pop()
+    else break
+   }
+   return lines.join('\n')
+  }
+`;
+
 // ユーザーが開いたホーム・プロフィール内の表示済み投稿に限定し、クリックやスクロールは行わない。
 export const visibleScript = String.raw`(()=>{
  ${statsHelper}
  ${avatarHelper}
  ${cardHelper}
+ ${metaTextHelper}
  const dateToken='(?:(?:\\d{4}年)?\\d{1,2}月\\d{1,2}日|\\d+\\s*(?:秒前?|分前?|時間前?|日前?|[smhd])|[A-Za-z]{3}\\s+\\d{1,2}(?:,\\s*\\d{4})?)'
  const dateLine=new RegExp('^'+dateToken+'$','i')
- const dateEndRe=new RegExp('^'+dateToken+'\\s*$','i')
+ const dateStartRe=new RegExp('^'+dateToken+'(?=$|[\\s·・])','i')
  const dateAfterDotRe=new RegExp('[·・]\\s*('+dateToken+')\\s*$','i')
  const pinnedRe=/^(?:固定|固定済み|固定されたポスト|固定されたツイート|Pinned|Pinned post|Pinned Tweet)$/i
  const excludeSel='button,[role="button"],[role="group"],[data-testid="User-Name"],[data-testid="UserName"],[data-testid="socialContext"],time'
@@ -348,8 +497,8 @@ export const visibleScript = String.raw`(()=>{
   if(idx<0)return false
   const after=line.slice(idx+at.length)
   if(after&&!/^[\s·・]/.test(after))return false
-  const rest=after.replace(/^[·・\s]+/,'').replace(dateEndRe,'').trim()
-  return rest===''
+  const rest=after.replace(/^[·・\s]+/,'').replace(dateStartRe,'').replace(/^[·・\s]+/,'').trim()
+  return rest===''||isAccountLabelLine(rest)
  }
  function isHeaderLine(line,name,user){
   let rest=line.trim()
@@ -361,8 +510,8 @@ export const visibleScript = String.raw`(()=>{
    const after=rest.slice(at.length)
    if(!after||/^[\s·・]/.test(after))rest=after.trim()
   }
-  rest=rest.replace(/^[·・\s]+/,'').replace(dateEndRe,'').trim()
-  return rest===''
+  rest=rest.replace(/^[·・\s]+/,'').replace(dateStartRe,'').replace(/^[·・\s]+/,'').trim()
+  return rest===''||isAccountLabelLine(rest)
  }
  function hasOtherStatusLink(el,outerId){
   return Array.from(el.querySelectorAll('a[href*="/status/"]')).some(a=>{
@@ -416,13 +565,13 @@ export const visibleScript = String.raw`(()=>{
  function readName(container,user,skips){
   const author=Array.from(container.querySelectorAll('[data-testid="User-Name"],[data-testid="UserName"]')).find(el=>!inAny(el,skips))
   if(author){
-   const first=(author.innerText||'').split('\n')[0]?.trim()
-   if(first&&!first.startsWith('@'))return first
+   const first=(author.innerText||'').split('\n').map(s=>s.trim()).find(s=>s&&!s.startsWith('@')&&!isAccountLabelLine(s))
+   if(first)return first
   }
   const link=Array.from(container.querySelectorAll('a')).find(a=>!inAny(a,skips)&&a.pathname.toLowerCase()==='/'+user.toLowerCase()&&a.innerText.trim()&&!a.innerText.trim().startsWith('@'))
   if(link){
-   const first=(link.innerText||'').split('\n')[0]?.trim()
-   if(first&&!first.startsWith('@'))return first
+   const first=(link.innerText||'').split('\n').map(s=>s.trim()).find(s=>s&&!s.startsWith('@')&&!isAccountLabelLine(s))
+   if(first)return first
   }
   // a[href="/user"] が無い引用カード等では、先頭付近の @ID 行やその直前テキストから表示名を補完する。
   const rawLines=(container.innerText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean).slice(0,6)
@@ -430,10 +579,10 @@ export const visibleScript = String.raw`(()=>{
   const atIdx=rawLines.findIndex(l=>isAtHeaderLine(l,user))
   if(atIdx>=0){
    const beforeAt=rawLines[atIdx].slice(0,rawLines[atIdx].toLowerCase().indexOf(at)).trim()
-   if(beforeAt)return beforeAt
+   if(beforeAt&&!isAccountLabelLine(beforeAt))return beforeAt
    for(let i=atIdx-1;i>=0;i--){
     const prev=rawLines[i]
-    if(prev&&!prev.startsWith('@')&&!pinnedRe.test(prev)&&!/(?:リポスト|リツイート|reposted|retweeted)/i.test(prev))return prev
+    if(prev&&!prev.startsWith('@')&&!pinnedRe.test(prev)&&!isAccountLabelLine(prev)&&!/(?:リポスト|リツイート|reposted|retweeted)/i.test(prev))return prev
    }
   }
   return user
@@ -441,11 +590,13 @@ export const visibleScript = String.raw`(()=>{
  function readBody(container,name,user,skips,cardDomain){
   const tweetText=Array.from(container.querySelectorAll('[data-testid="tweetText"]')).find(el=>!inAny(el,skips))
   if(tweetText)return (tweetText.innerText||'').trim()
-  const valid=el=>!inAny(el,skips)&&!containsAny(el,skips)&&!el.closest(excludeSel)&&!el.querySelector('time,[role="group"],img[src*="profile_images"],a[href*="/status/"]')
+  const metaSkips=findMetaSkips(container,skips)
+  const allSkips=[...skips,...metaSkips]
+  const valid=el=>!inAny(el,allSkips)&&!containsAny(el,skips)&&!el.closest(excludeSel)&&!el.querySelector('time,[role="group"],img[src*="profile_images"],a[href*="/status/"]')
   const langEls=Array.from(container.querySelectorAll('[lang]')).filter(valid)
   const langTexts=langEls
    .filter(el=>!langEls.some(other=>other!==el&&other.contains(el)))
-   .map(el=>(el.innerText||'').trim())
+   .map(el=>stripMetaLines((el.innerText||'').trim(),true))
    .filter(Boolean)
   if(langTexts.length){
    const filtered=langTexts.filter(t=>!isHeaderLine(t,name,user))
@@ -454,15 +605,15 @@ export const visibleScript = String.raw`(()=>{
   const pEls=Array.from(container.querySelectorAll('p')).filter(valid)
   const pTexts=pEls
    .filter(el=>!pEls.some(other=>other!==el&&other.contains(el)))
-   .map(el=>(el.innerText||'').trim())
+   .map(el=>stripMetaLines((el.innerText||'').trim(),true))
    .filter(Boolean)
   if(pTexts.length){
    const filtered=pTexts.filter(t=>!isHeaderLine(t,name,user))
    if(filtered.length)return filtered.join('\n')
   }
-  // 明示的な本文要素がない場合は、引用枠・埋め込みカード・投稿者・日時・反応数・ボタンの文字列を除いた本文行のみを抽出する。
+  // 明示的な本文要素がない場合は、引用枠・埋め込みカード・アカウントラベル・翻訳UI・投稿者・日時・反応数・ボタンを除いた本文行のみを抽出する。
   const ignored=new Set()
-  for(const el of container.querySelectorAll(excludeSel)){
+  for(const el of [...Array.from(container.querySelectorAll(excludeSel)),...metaSkips]){
    if(inAny(el,skips))continue
    for(const line of (el.innerText||'').split(/\r?\n/)){
     const t=line.trim()
@@ -470,8 +621,9 @@ export const visibleScript = String.raw`(()=>{
    }
   }
   const allLines=(container.innerText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
+  const translationSkips=metaSkips.filter(el=>isTranslationMetaLine(el.innerText||el.textContent))
   // 自己引用でも外側の投稿者行を誤って削らないよう、除外要素の連続行ブロックを末尾側から探して除外する。
-  const lines=stripSkippedLines(allLines,skips)
+  const lines=stripSkippedLines(allLines,[...skips,...translationSkips])
   // 先頭付近に @user のヘッダ行がある場合は、その行以前（表示名・バッジ等）をまとめてヘッダとして飛ばす。
   let startIdx=0
   const headerAtIdx=lines.slice(0,6).findIndex(l=>isAtHeaderLine(l,user))
@@ -482,8 +634,12 @@ export const visibleScript = String.raw`(()=>{
    const line=lines[i]
    if(!started){
     if(
+     line==='·'||
+     line==='・'||
      isHeaderLine(line,name,user)||
      pinnedRe.test(line)||
+     isAccountLabelLine(line)||
+     isTranslationMetaLine(line)||
      /^(返信先[:：]|Replying to|固定|Pinned|広告|プロモーション|Ad|Promoted|Sponsored)/i.test(line)||
      /(?:リポスト|リツイート|reposted|retweeted)/i.test(line)||
      ignored.has(line)
@@ -495,9 +651,12 @@ export const visibleScript = String.raw`(()=>{
   while(cleaned.length){
    const tail=cleaned[cleaned.length-1]
    if(
+    tail==='·'||
+    tail==='・'||
     /^[0-9]+(?:[.,][0-9]+)*[KMB万億]?$/i.test(tail)||
     /^[0-9]+(?:[.,][0-9]+)*[KMB万億]?\s*(?:件の)?(?:表示|返信|リポスト|いいね|views?|replies|reposts?|likes?)$/i.test(tail)||
-    /^(さらに表示|Show more|翻訳する|ポストを翻訳|Translate post|広告|プロモーション|Ad|Promoted|Sponsored)$/i.test(tail)||
+    isTranslationMetaLine(tail)||
+    /^(さらに表示|Show more|広告|プロモーション|Ad|Promoted|Sponsored)$/i.test(tail)||
     (cardDomain&&extractAttrDomain(tail).toLowerCase()===cardDomain.toLowerCase())||
     ignored.has(tail)
    )cleaned.pop()
@@ -817,6 +976,7 @@ export const notificationScript = String.raw`(()=>{
  ${statsHelper}
  ${avatarHelper}
  ${cardHelper}
+ ${metaTextHelper}
  const main=document.querySelector('main,[role="main"]')
  if(!main)return {empty:false,items:[]}
  const empty=!!main.querySelector('[data-testid="emptyState"]')
@@ -854,12 +1014,14 @@ export const notificationScript = String.raw`(()=>{
    const time=timeAttr||linkDate||lineDate
    const cardInfo=findLinkCard(card,statusEntry.a,null)
    const cardSkips=cardInfo.nodes
+   const metaSkips=findMetaSkips(card,cardSkips)
+   const allSkips=[...cardSkips,...metaSkips]
    const tweetTextEl=card.querySelector('[data-testid="tweetText"]')
-   const validLang=el=>!inAny(el,cardSkips)&&!containsAny(el,cardSkips)&&!el.closest('button,[data-testid="User-Name"],[data-testid="UserName"]')
+   const validLang=el=>!inAny(el,allSkips)&&!containsAny(el,cardSkips)&&!el.closest('button,[role="button"],[data-testid="User-Name"],[data-testid="UserName"]')
    const langEls=Array.from(card.querySelectorAll('[lang]')).filter(validLang)
    const langTexts=langEls
     .filter(el=>!langEls.some(other=>other!==el&&other.contains(el)))
-    .map(el=>(el.innerText||'').trim())
+    .map(el=>stripMetaLines((el.innerText||'').trim(),true))
     .filter(Boolean)
    let body=''
    if(tweetTextEl){
@@ -867,15 +1029,24 @@ export const notificationScript = String.raw`(()=>{
    }else if(langTexts.length){
     body=langTexts.join('\n')
    }else{
-    const cleaned=stripSkippedLines([...lines],cardSkips)
+    const ignored=new Set()
+    for(const el of [...Array.from(card.querySelectorAll('button,[role="button"],[role="group"],[data-testid="User-Name"],[data-testid="UserName"],[data-testid="socialContext"],time')),...metaSkips]){
+     if(inAny(el,cardSkips))continue
+     for(const line of (el.innerText||'').split(/\r?\n/)){
+      const t=line.trim()
+      if(t)ignored.add(t)
+     }
+    }
+    const translationSkips=metaSkips.filter(el=>isTranslationMetaLine(el.innerText||el.textContent))
+    const cleaned=stripSkippedLines([...lines],[...cardSkips,...translationSkips])
     while(cleaned.length){
      const head=cleaned[0]
-     if(head===name||head.toLowerCase()==='@'+user.toLowerCase()||head==='·'||head==='・'||dateLine.test(head)||/^(返信先[:：]|Replying to)/i.test(head))cleaned.shift()
+     if(head===name||head.toLowerCase()==='@'+user.toLowerCase()||head==='·'||head==='・'||dateLine.test(head)||isAccountLabelLine(head)||isTranslationMetaLine(head)||/^(返信先[:：]|Replying to)/i.test(head)||ignored.has(head))cleaned.shift()
      else break
     }
     while(cleaned.length){
      const tail=cleaned[cleaned.length-1]
-     if(/^[0-9]+(?:[.,][0-9]+)*[KMB万億]?$/i.test(tail)||/^(さらに表示|Show more|翻訳する|ポストを翻訳)$/i.test(tail))cleaned.pop()
+     if(tail==='·'||tail==='・'||/^[0-9]+(?:[.,][0-9]+)*[KMB万億]?$/i.test(tail)||isTranslationMetaLine(tail)||/^(さらに表示|Show more)$/i.test(tail)||ignored.has(tail))cleaned.pop()
      else break
     }
     body=cleaned.join('\n')

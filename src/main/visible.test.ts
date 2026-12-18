@@ -1,10 +1,16 @@
 import { expect, it } from "vitest";
 import {
+  isAccountLabelLine,
+  isTranslationMetaLine,
   normalizeNoticeText,
+  notificationScript,
   parseDisplayTime,
+  showOriginalScript,
   slicePostDetailVisible,
+  stripVisibleMetaLines,
   visibleNotifications,
   visiblePosts,
+  visibleScript,
 } from "./visible";
 
 const sample = {
@@ -303,4 +309,93 @@ it("ポスト詳細の画面読み取りから親ポストと関連投稿を除�
     relatedIds,
   );
   expect(focalAd.posts.map((p) => p.id)).toEqual(["20", "30", "36"]);
+});
+
+it("アカウントラベルや自動翻訳UIの表記を識別し、本文から除去して通常の文章は保持する", () => {
+  // ブラウザ側スクリプトが構文エラーなく生成されていることを検証する。
+  expect(() => new Function(showOriginalScript)).not.toThrow();
+  expect(() => new Function(visibleScript)).not.toThrow();
+  expect(() => new Function(notificationScript)).not.toThrow();
+
+  for (const label of [
+    "パロディアカウント",
+    "パロディ アカウント",
+    "解説アカウント",
+    "コメンタリーアカウント",
+    "ファンアカウント",
+    "パロディ、解説、ファンアカウント",
+    "自動化されたアカウント",
+    "自動化アカウント",
+    "自動アカウント",
+    "@bot_owner による自動化",
+    "政府機関のアカウント",
+    "国営メディア",
+    "Parody account",
+    "Commentary account",
+    "Fan account",
+    "Parody, commentary, and fan account",
+    "Automated account",
+    "Automated by @bot_owner",
+    "State-affiliated media",
+  ]) {
+    expect(isAccountLabelLine(label), label).toBe(true);
+  }
+  for (const normal of [
+    "パロディ",
+    "パロディアカウントを作ってみた",
+    "ファンとして応援しています",
+    "Parody of a classic song",
+  ]) {
+    expect(isAccountLabelLine(normal), normal).toBe(false);
+  }
+
+  for (const notice of [
+    "英語からの翻訳",
+    "韓国語からの翻訳",
+    "中国語（簡体字）からの翻訳",
+    "Grokによる英語からの翻訳",
+    "Grokによる英語からの翻訳 · 原文を表示",
+    "英語からの翻訳 · 原文を表示",
+    "英語からの翻訳 原文を表示",
+    "英語からの翻訳原文を表示",
+    "英語からの翻訳・原文を表示",
+    "Grokによる翻訳",
+    "Googleによる英語からの翻訳",
+    "原文を表示",
+    "元のポストを表示",
+    "翻訳を表示",
+    "ポストを翻訳",
+    "翻訳する",
+    "Grokで翻訳",
+    "Translated from English",
+    "Translated from Chinese (Simplified)",
+    "Translated from English by Grok",
+    "Translated from English · Show original",
+    "Translated from English by Grok · Show original",
+    "Translated by Grok",
+    "Show original",
+    "Show translation",
+    "Translate post",
+    "Translate with Grok",
+  ]) {
+    expect(isTranslationMetaLine(notice), notice).toBe(true);
+  }
+  for (const normal of [
+    "翻訳",
+    "Translated",
+    "英語からの翻訳が自然になった",
+    "原文を表示する設定を探している",
+    "Translated from English and then edited by hand",
+  ]) {
+    expect(isTranslationMetaLine(normal), normal).toBe(false);
+  }
+
+  expect(
+    stripVisibleMetaLines("パロディアカウント\n英語からの翻訳 · 原文を表示\n翻訳された本文です\n2行目の本文"),
+  ).toBe("翻訳された本文です\n2行目の本文");
+  expect(stripVisibleMetaLines("翻訳された本文です\n英語からの翻訳\n原文を表示")).toBe("翻訳された本文です");
+  expect(stripVisibleMetaLines("Translated from Japanese by Grok\nShow original\nHello world")).toBe("Hello world");
+  expect(stripVisibleMetaLines("パロディアカウントについての話\n英語からの翻訳がすごい")).toBe(
+    "パロディアカウントについての話\n英語からの翻訳がすごい",
+  );
 });

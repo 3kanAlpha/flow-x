@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
 import { readIdentity } from "./identity";
-import { notificationScript } from "./visible";
+import { notificationScript, showOriginalScript } from "./visible";
 import {
   chromeUserAgent,
   classifyUrl,
@@ -31,6 +31,7 @@ vi.mock("electron", () => ({
   BrowserWindow: class extends EventEmitter {
     url = "";
     destroyed = false;
+    revealedOriginal = false;
     opts: Record<string, unknown>;
     constructor(opts: Record<string, unknown> = {}) {
       super();
@@ -38,6 +39,7 @@ vi.mock("electron", () => ({
     }
     loadURL = async (url: string) => {
       this.url = url;
+      this.revealedOriginal = false;
       if (url !== "about:blank") {
         queueMicrotask(() => {
           if (!this.destroyed) this.webContents.emit("did-finish-load");
@@ -211,6 +213,13 @@ vi.mock("electron", () => ({
         },
       }),
       executeJavaScriptInIsolatedWorld: async (_: number, [{ code }]: Electron.WebSource[]) => {
+        if (code === showOriginalScript) {
+          if (this.url.endsWith("/status/603") && !this.revealedOriginal) {
+            this.revealedOriginal = true;
+            return { clicked: 1 };
+          }
+          return { clicked: 0 };
+        }
         if (code === notificationScript) {
           return this.url.endsWith("/notifications/mentions")
             ? { empty: false, items: [] }
@@ -288,6 +297,32 @@ vi.mock("electron", () => ({
             rows: [
               { id: "602", user: "author", name: "Author", text: "返信なしポスト", time: "1時間", photos: [] },
               { id: "651", user: "advertiser", name: "Advertiser", text: "返信なしに混ざる広告", time: "", ad: true, photos: [] },
+            ],
+          };
+        }
+        if (code !== readIdentity && this.url.endsWith("/status/603")) {
+          return {
+            selected: "",
+            links: 2,
+            articles: 2,
+            rows: [
+              {
+                id: "603",
+                user: "global_author",
+                name: "Global Author",
+                text: this.revealedOriginal ? "Original English tweet" : "英語からの翻訳\n原文を表示\n翻訳された本文",
+                time: "1時間",
+                photos: [],
+              },
+              {
+                id: "604",
+                user: "replier",
+                name: "Replier",
+                text: this.revealedOriginal ? "Original reply text" : "翻訳された返信",
+                time: "5分",
+                reply: "global_author",
+                photos: [],
+              },
             ],
           };
         }
@@ -589,4 +624,25 @@ it("x-webのポスト詳細でTweetDetailが飛ばない場合、DOMから親ポ
   );
   expect(noReplies.error).toBeUndefined();
   expect(noReplies.posts.map((p) => p.id)).toEqual(["602"]);
+});
+
+it("DOM読み取り前に自動翻訳の原文表示ボタンを切り替え、原文で投稿を取得する", async () => {
+  Object.assign(fetchPolicy, {
+    minGapMs: 0,
+    maxGapMs: 0,
+    fallbackWaitMs: 20,
+    postReplyGraceMs: 30,
+    postVisibleRetryMs: 20,
+    originalRevealWaitMs: 5,
+  });
+  const res = await fetchFeed(
+    { account: "detail-translate", kind: "ユーザー", user: "", post: "603" },
+    "alice",
+    "refresh",
+  );
+  expect(res.error).toBeUndefined();
+  expect(res.posts).toMatchObject([
+    { id: "603", text: "Original English tweet" },
+    { id: "604", text: "Original reply text" },
+  ]);
 });
