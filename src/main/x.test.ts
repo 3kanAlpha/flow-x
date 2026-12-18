@@ -118,6 +118,65 @@ vi.mock("electron", () => ({
                 },
               }),
             };
+          if (method === "Network.getResponseBody" && params?.requestId === "focal-only")
+            return {
+              body: JSON.stringify({
+                data: {
+                  tweetResult: {
+                    result: {
+                      __typename: "Tweet",
+                      rest_id: "500",
+                      core: { user_results: { result: { core: { screen_name: "author", name: "Author" } } } },
+                      legacy: { full_text: "対象ポスト本文", created_at: "Thu Jan 01 00:00:00 +0000 2026" },
+                    },
+                  },
+                },
+              }),
+            };
+          if (method === "Network.getResponseBody" && params?.requestId === "tweet-detail")
+            return {
+              body: JSON.stringify({
+                data: {
+                  threaded_conversation_with_injections_v2: {
+                    instructions: [
+                      {
+                        entries: [
+                          {
+                            tweet_results: {
+                              result: {
+                                __typename: "Tweet",
+                                rest_id: "500",
+                                core: {
+                                  user_results: { result: { core: { screen_name: "author", name: "Author" } } },
+                                },
+                                legacy: { full_text: "対象ポスト本文", created_at: "Thu Jan 01 00:00:00 +0000 2026" },
+                              },
+                            },
+                          },
+                          {
+                            tweet_results: {
+                              result: {
+                                __typename: "Tweet",
+                                rest_id: "501",
+                                core: {
+                                  user_results: { result: { core: { screen_name: "replier", name: "Replier" } } },
+                                },
+                                legacy: {
+                                  full_text: "返信本文",
+                                  in_reply_to_status_id_str: "500",
+                                  in_reply_to_screen_name: "author",
+                                  created_at: "Thu Jan 01 00:01:00 +0000 2026",
+                                },
+                              },
+                            },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              }),
+            };
           if (method === "Network.getResponseBody" && params?.requestId === "xweb-notif")
             return {
               body: JSON.stringify({
@@ -188,9 +247,46 @@ vi.mock("electron", () => ({
         if (code.includes("el.click()")) return true;
         if (code.includes("window.scrollBy")) return true;
         const user =
-          this.url.endsWith("/home") || this.url.includes("/notifications")
+          this.url.endsWith("/home") || this.url.includes("/notifications") || this.url.includes("/status/")
             ? "alice"
             : this.url.split("/").pop();
+        if (code !== readIdentity && this.url.endsWith("/status/600")) {
+          return {
+            selected: "",
+            links: 4,
+            articles: 4,
+            rows: [
+              { id: "599", user: "parent", name: "Parent", text: "親ポスト", time: "2時間", photos: [] },
+              { id: "600", user: "author", name: "Author", text: "x-web対象ポスト", time: "1時間", photos: [] },
+              {
+                id: "601",
+                user: "replier",
+                name: "Replier",
+                text: "x-web返信本文",
+                time: "10分",
+                reply: "author",
+                photos: [],
+              },
+              {
+                id: "699",
+                user: "other",
+                name: "Other",
+                text: "x-web関連投稿",
+                time: "5分",
+                related: true,
+                photos: [],
+              },
+            ],
+          };
+        }
+        if (code !== readIdentity && this.url.endsWith("/status/602")) {
+          return {
+            selected: "",
+            links: 1,
+            articles: 1,
+            rows: [{ id: "602", user: "author", name: "Author", text: "返信なしポスト", time: "1時間", photos: [] }],
+          };
+        }
         return code === readIdentity
           ? {
               link: `https://x.com/${user}`,
@@ -420,4 +516,73 @@ it("該当アカウントのX画面が開いている間、自動更新はエラ
   const manualRes = await fetchFeed(src, "alice", "refresh");
   expect(manualRes.skipped).toBeUndefined();
   expect(manualRes.error).toContain("X画面が開いています");
+});
+
+it("client-webのポスト詳細でTweetResultByRestIdが先に届いてもTweetDetailの返信まで待つ", async () => {
+  Object.assign(fetchPolicy, {
+    minGapMs: 0,
+    maxGapMs: 0,
+    fallbackWaitMs: 500,
+    postReplyGraceMs: 100,
+    postVisibleRetryMs: 50,
+  });
+  const src = { account: "detail-cw", kind: "ユーザー" as const, user: "", post: "500" };
+  const promise = fetchFeed(src, "alice", "refresh");
+  await new Promise((r) => setTimeout(r, 30));
+  const entry = pool.get("detail-cw:ユーザー::500");
+  expect(entry).toBeDefined();
+  const net = entry?.win.webContents.debugger;
+  net?.emit("message", {}, "Network.responseReceived", {
+    requestId: "focal-only",
+    response: {
+      status: 200,
+      mimeType: "application/json",
+      url: "https://x.com/i/api/graphql/h/TweetResultByRestId",
+    },
+  });
+  net?.emit("message", {}, "Network.loadingFinished", { requestId: "focal-only", encodedDataLength: 300 });
+  await new Promise((r) => setTimeout(r, 80));
+  net?.emit("message", {}, "Network.responseReceived", {
+    requestId: "tweet-detail",
+    response: {
+      status: 200,
+      mimeType: "application/json",
+      url: "https://x.com/i/api/graphql/h/TweetDetail",
+    },
+  });
+  net?.emit("message", {}, "Network.loadingFinished", { requestId: "tweet-detail", encodedDataLength: 800 });
+  const res = await promise;
+  expect(res.error).toBeUndefined();
+  expect(res.posts).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: "500", text: "対象ポスト本文" }),
+      expect.objectContaining({ id: "501", text: "返信本文", parent: "500" }),
+    ]),
+  );
+});
+
+it("x-webのポスト詳細でTweetDetailが飛ばない場合、DOMから親ポストを除いた対象ポストと返信を取得し返信0件も完了する", async () => {
+  Object.assign(fetchPolicy, {
+    minGapMs: 0,
+    maxGapMs: 0,
+    fallbackWaitMs: 20,
+    postReplyGraceMs: 30,
+    postVisibleRetryMs: 20,
+  });
+  const withReplies = await fetchFeed(
+    { account: "detail-xw", kind: "ユーザー", user: "", post: "600" },
+    "alice",
+    "refresh",
+  );
+  expect(withReplies.error).toBeUndefined();
+  expect(withReplies.posts.map((p) => p.id)).toEqual(["600", "601"]);
+  expect(withReplies.posts[1]).toMatchObject({ id: "601", text: "x-web返信本文", reply: "author" });
+
+  const noReplies = await fetchFeed(
+    { account: "detail-xw", kind: "ユーザー", user: "", post: "602" },
+    "alice",
+    "refresh",
+  );
+  expect(noReplies.error).toBeUndefined();
+  expect(noReplies.posts.map((p) => p.id)).toEqual(["602"]);
 });

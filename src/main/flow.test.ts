@@ -523,6 +523,116 @@ describe("X応答の正規化", () => {
     const rows = samples(s, Date.now(), 2);
     expect(merge(rows, [{ ...rows[0], text: "更新" }]).map((v) => v.text)).toEqual(["更新", rows[1].text]);
   });
+  it("返信先と一致する本文先頭のメンションだけを除去し、異なる宛先や通常メンションは維持する", () => {
+    const mk = (id: string, full_text: string, reply?: string, media?: unknown[]) => ({
+      tweet_results: {
+        result: {
+          ...tweet,
+          rest_id: id,
+          legacy: {
+            full_text,
+            ...(reply ? { in_reply_to_screen_name: reply, in_reply_to_status_id_str: "1" } : {}),
+            ...(media ? { extended_entities: { media } } : {}),
+          },
+        },
+      },
+    });
+    const rows = parse([
+      mk("701", "@Alice こんにちは", "alice"),
+      mk("702", "@alice @bob こんにちは", "alice"),
+      mk("703", "@bob こんにちは", "alice"),
+      mk("704", "@alice_sub こんにちは", "alice"),
+      mk("705", "@alice 通常のメンション"),
+      mk("706", "@alice https://t.co/img", "alice", [
+        { url: "https://t.co/img", media_url_https: "https://pbs.twimg.com/media/reply.jpg" },
+      ]),
+      mk("707", "@alice", "alice"),
+    ]);
+    expect(rows.map((p) => [p.id, p.text, p.reply])).toEqual([
+      ["701", "こんにちは", "alice"],
+      ["702", "@bob こんにちは", "alice"],
+      ["703", "@bob こんにちは", "alice"],
+      ["704", "@alice_sub こんにちは", "alice"],
+      ["705", "@alice 通常のメンション", ""],
+      ["706", "", "alice"],
+      ["707", "@alice", "alice"],
+    ]);
+  });
+  it("TweetDetailに含まれる関連投稿セクションやDiscover more以降の投稿を除外する", () => {
+    const payload = {
+      data: {
+        threaded_conversation_with_injections_v2: {
+          instructions: [
+            {
+              type: "TimelineAddEntries",
+              entries: [
+                {
+                  entryId: "tweet-800",
+                  content: {
+                    itemContent: {
+                      tweet_results: { result: { ...tweet, rest_id: "800", legacy: { full_text: "対象ポスト" } } },
+                    },
+                  },
+                },
+                {
+                  entryId: "conversationthread-801",
+                  content: {
+                    items: [
+                      {
+                        item: {
+                          clientEventInfo: { details: { conversationDetails: { conversationSection: "HighQuality" } } },
+                          itemContent: {
+                            tweet_results: {
+                              result: {
+                                ...tweet,
+                                rest_id: "801",
+                                legacy: {
+                                  full_text: "@sample 返信です",
+                                  in_reply_to_screen_name: "sample",
+                                  in_reply_to_status_id_str: "800",
+                                },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+                {
+                  entryId: "tweet-802",
+                  content: {
+                    clientEventInfo: { details: { conversationDetails: { conversationSection: "RelatedTweet" } } },
+                    itemContent: {
+                      tweet_results: { result: { ...tweet, rest_id: "802", legacy: { full_text: "関連投稿1" } } },
+                    },
+                  },
+                },
+                {
+                  entryId: "label-discover-more-1",
+                  content: {
+                    itemContent: { __typename: "TimelineLabel", text: "さらに見つける" },
+                  },
+                },
+                {
+                  entryId: "tweet-803",
+                  content: {
+                    itemContent: {
+                      tweet_results: { result: { ...tweet, rest_id: "803", legacy: { full_text: "関連投稿2" } } },
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    expect(parse(payload)).toMatchObject([
+      { id: "800", text: "対象ポスト" },
+      { id: "801", text: "返信です", parent: "800", reply: "sample" },
+    ]);
+  });
   it("おすすめ・フォロー中向けにXの応答順を維持して先頭配置と末尾追記ができる", () => {
     const older = { ...samples(s, 1000, 1)[0], id: "10", time: 1000, text: "古いバズ投稿" };
     const newer = { ...samples(s, 5000, 1)[0], id: "20", time: 5000, text: "新しい投稿" };

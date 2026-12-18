@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { handle, type LinkCard, type Post } from "../shared";
-import { mediaURL, notification, safeHttpURL } from "./posts";
+import { mediaURL, notification, safeHttpURL, stripReplyPrefix } from "./posts";
 
 const MONTHS: Record<string, number> = {
   jan: 0,
@@ -549,9 +549,11 @@ export const visibleScript = String.raw`(()=>{
  const links=Array.from(root.querySelectorAll('a[href*="/status/"]'))
  const cards=new Set()
  const rows=[]
+ const cardNodes=[]
  for(const link of links){
   const match=link.pathname.match(/^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)\/?$/)
   if(!match||link.origin!=='https://x.com'||!link.getClientRects().length)continue
+  if(link.closest('aside,[data-testid="sidebarColumn"]'))continue
   let card=link.closest('article,[role="article"],[data-testid="tweet"],[data-testid="cellInnerDiv"]')
   while(card?.parentElement){
    const outer=card.parentElement.closest('article,[role="article"],[data-testid="tweet"]')
@@ -577,12 +579,77 @@ export const visibleScript = String.raw`(()=>{
   if(!body&&!photos.length&&!quote&&!cardInfo.card)continue
   const stats=readStats(card)
   const time=readTime(card,link,skips)
+  const cardLines=stripSkippedLines((card.innerText||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean),skips)
+  const replyLine=cardLines.slice(0,8).find(l=>/^(返信先[:：]|Replying to)/i.test(l))||''
+  const reply=replyLine.match(/@([A-Za-z0-9_]{1,15})/)?.[1]||''
   const pinned=!!Array.from(card.querySelectorAll('[data-testid="socialContext"],span,div')).find(el=>!inAny(el,skips)&&!el.closest('[data-testid="tweetText"]')&&el.childElementCount===0&&pinnedRe.test((el.innerText||'').trim()))
   const ad=!!card.closest('[data-testid="placementTracking"]')||!!card.querySelector('[data-testid="placementTracking"],[data-testid="promotedIndicator"]')||
    Array.from(card.querySelectorAll('span')).some(el=>!inAny(el,skips)&&!el.closest('[data-testid="tweetText"],[lang],a,button,[data-testid="User-Name"]')&&/^(広告|プロモーション|Ad|Promoted|Sponsored)$/i.test(el.innerText?.trim()))
   const avatar=readAvatars(card,1)[0]
-  rows.push({ad,pinned,stats,id:match[2],user:match[1],name:name||match[1],text:body.slice(0,30000),time,avatar,photos,quote,card:cardInfo.card})
+  cardNodes.push(card)
+  rows.push({ad,pinned,stats,id:match[2],user:match[1],name:name||match[1],text:body.slice(0,30000),time,...(reply?{reply}:{}),avatar,photos,quote,card:cardInfo.card})
   if(rows.length>=60)break
+ }
+ // ポスト詳細ページでは「もっと見つける」「さらに見つける」「関連するポスト」等の区切り以降を関連投稿として識別する。
+ const focalMatch=location.pathname.match(/\/status\/(\d+)(?:\/|$)/)
+ if(focalMatch){
+  const focalId=focalMatch[1]
+  const isAfter=(a,b)=>{
+   if(!a||!b||a===b)return false
+   const ra=a.getBoundingClientRect()
+   const rb=b.getBoundingClientRect()
+   if((ra.width||ra.height)&&(rb.width||rb.height)&&Math.abs(rb.top-ra.top)>1)return rb.top>ra.top
+   return !!(a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING)
+  }
+  const topOf=el=>{
+   const r=el.getBoundingClientRect()
+   return (r.width||r.height)?r.top:Number.NaN
+  }
+  // 仮想リストでDOM順と表示順が前後する場合に備え、画面上の縦位置順に揃える。
+  const ordered=rows.map((row,idx)=>({row,card:cardNodes[idx],top:topOf(cardNodes[idx]),idx}))
+  ordered.sort((a,b)=>(Number.isFinite(a.top)&&Number.isFinite(b.top)&&Math.abs(a.top-b.top)>1)?a.top-b.top:a.idx-b.idx)
+  const focalEntry=ordered.find(x=>x.row.id===focalId)||null
+  const focalCard=focalEntry?.card||null
+  const relatedExactRe=/^(?:さらに見つける|もっと見つける|もっと探す|関連するポスト|関連ポスト|関連するツイート|関連ツイート|その他のポスト|おすすめのポスト|X全体から|Discover more|Related posts?|More posts?|Related tweets?|More to explore|More from X|Sourced from across X)$/i
+  const relatedHeadingRe=/(?:さらに見つける|もっと見つける|関連|おすすめ|Discover|Related|More posts?|More to explore)/i
+  const inTweetCard=el=>cardNodes.some(c=>c===el||c.contains(el))
+  const boundaries=[]
+  const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT)
+  let node=walker.nextNode()
+  while(node){
+   const text=(node.nodeValue||'').trim()
+   if(text&&text.length<=60){
+    const el=node.parentElement
+    if(el&&!inTweetCard(el)&&el.getClientRects().length){
+     const isHeading=!!el.closest('h1,h2,h3,h4,[role="heading"]')
+     if(relatedExactRe.test(text)||(isHeading&&relatedHeadingRe.test(text))){
+      if(!focalCard||isAfter(focalCard,el))boundaries.push(el)
+     }
+    }
+   }
+   node=walker.nextNode()
+  }
+  for(const el of root.querySelectorAll('h1,h2,h3,h4,[role="heading"],p,span,div')){
+   if(inTweetCard(el)||el.querySelector('article,[role="article"],[data-testid="tweet"]')||!el.getClientRects().length)continue
+   const isHeading=el.matches('h1,h2,h3,h4,[role="heading"]')
+   if(!isHeading&&el.childElementCount>3)continue
+   const text=(el.innerText||'').trim().replace(/\s+/g,' ')
+   if(!text||text.length>60)continue
+   if(relatedExactRe.test(text)||(isHeading&&relatedHeadingRe.test(text))){
+    if(!focalCard||isAfter(focalCard,el))boundaries.push(el)
+   }
+  }
+  let relatedBoundary=null
+  for(const el of boundaries){
+   if(!relatedBoundary||isAfter(el,relatedBoundary))relatedBoundary=el
+  }
+  rows.length=0
+  for(const item of ordered){
+   if(relatedBoundary&&item.row.id!==focalId&&isAfter(relatedBoundary,item.card)){
+    item.row.related=true
+   }
+   rows.push(item.row)
+  }
  }
  return {selected:selected?.innerText.trim()||'',rows,links:links.length,articles:root.querySelectorAll('article,[role="article"]').length}
 })()`;
@@ -723,6 +790,7 @@ const quoteRowSchema = z.object({
 
 const rowSchema = quoteRowSchema.extend({
   reply: z.string().optional(),
+  related: z.boolean().optional(),
   ad: z.boolean().optional(),
   pinned: z.boolean().optional(),
   stats: z.array(z.string().max(32)).length(4).optional(),
@@ -797,25 +865,51 @@ export function visiblePosts(raw: unknown) {
     }),
     card: toCard(q.card),
   });
-  const posts: Post[] = page.rows.map((r) => ({
-    visibleOnly: true,
-    ad: r.ad,
-    pinned: r.pinned || undefined,
-    stats: r.stats,
-    id: r.id,
-    user: r.user,
-    name: r.name,
-    text: r.text,
-    time: parseDisplayTime(r.time),
-    avatar: mediaURL(r.avatar),
-    media: r.photos.flatMap((v) => {
+  const relatedIds = new Set<string>();
+  const posts: Post[] = page.rows.map((r) => {
+    if (r.related) relatedIds.add(r.id);
+    const reply = r.reply ? handle.safeParse(r.reply).data : undefined;
+    const media = r.photos.flatMap((v) => {
       const url = mediaURL(v);
       return url ? [{ url }] : [];
-    }),
-    quote: r.quote ? toQuote(r.quote) : undefined,
-    card: toCard(r.card),
-  }));
-  return { kind, posts, links: page.links, articles: page.articles };
+    });
+    const quote = r.quote ? toQuote(r.quote) : undefined;
+    const card = toCard(r.card);
+    return {
+      visibleOnly: true,
+      ad: r.ad,
+      pinned: r.pinned || undefined,
+      stats: r.stats,
+      id: r.id,
+      user: r.user,
+      name: r.name,
+      text: stripReplyPrefix(r.text, reply ?? "", !!(media.length || quote || card)),
+      time: parseDisplayTime(r.time),
+      reply,
+      avatar: mediaURL(r.avatar),
+      media,
+      quote,
+      card,
+    };
+  });
+  return { kind, posts, relatedIds, links: page.links, articles: page.articles };
+}
+
+// ポスト詳細の画面表示は「親ポスト → 対象ポスト → 返信 → 関連する投稿」の順に並ぶため、
+// 対象ポスト以降から関連投稿を除いて取り出す。
+export function slicePostDetailVisible(
+  posts: Post[],
+  focalId: string,
+  relatedIds?: ReadonlySet<string>,
+): { posts: Post[]; hasFocal: boolean } {
+  const idx = posts.findIndex((p) => p.id === focalId);
+  if (idx < 0) return { posts: [], hasFocal: false };
+  const result: Post[] = [];
+  for (const p of posts.slice(idx)) {
+    if (p.id !== focalId && relatedIds?.has(p.id)) break;
+    result.push(p);
+  }
+  return { posts: result, hasFocal: true };
 }
 
 export function visibleNotifications(raw: unknown, now = Date.now()) {

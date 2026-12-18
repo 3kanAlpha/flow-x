@@ -1,5 +1,11 @@
 import { expect, it } from "vitest";
-import { normalizeNoticeText, parseDisplayTime, visibleNotifications, visiblePosts } from "./visible";
+import {
+  normalizeNoticeText,
+  parseDisplayTime,
+  slicePostDetailVisible,
+  visibleNotifications,
+  visiblePosts,
+} from "./visible";
 
 const sample = {
   selected: "For you",
@@ -228,4 +234,48 @@ it("改行されたフォローやいいね通知の見出しを1文に繋げ重
     "Aliceさんがあなたのポストをいいねしました\n元ポスト本文",
   );
   expect(normalizeNoticeText("Alice\nfollowed you\n·\n15h")).toBe("Alice followed you");
+});
+it("ポスト詳細の画面読み取りから親ポストと関連投稿を除き対象ポストと返信だけを取り出す", () => {
+  const { posts, relatedIds } = visiblePosts({
+    selected: "",
+    links: 4,
+    articles: 4,
+    rows: [
+      { id: "10", user: "parent_user", name: "親", text: "親ポスト", time: "2時間", photos: [] },
+      {
+        id: "20",
+        user: "focal_user",
+        name: "対象",
+        text: "対象ポスト",
+        time: "1時間",
+        reply: "parent_user",
+        photos: [],
+      },
+      {
+        id: "30",
+        user: "reply_user",
+        name: "返信",
+        text: "@focal_user @other_user 返信本文",
+        time: "10分",
+        reply: "focal_user",
+        photos: [],
+      },
+      {
+        id: "40",
+        user: "related_user",
+        name: "関連",
+        text: "関連する投稿",
+        time: "5分",
+        related: true,
+        photos: [],
+      },
+    ],
+  });
+  expect(posts[1].reply).toBe("parent_user");
+  expect(posts[2].reply).toBe("focal_user");
+  expect(posts[2].text).toBe("@other_user 返信本文");
+  const sliced = slicePostDetailVisible(posts, "20", relatedIds);
+  expect(sliced.hasFocal).toBe(true);
+  expect(sliced.posts.map((p) => p.id)).toEqual(["20", "30"]);
+  expect(slicePostDetailVisible(posts, "999", relatedIds)).toEqual({ posts: [], hasFocal: false });
 });

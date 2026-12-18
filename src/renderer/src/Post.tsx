@@ -448,6 +448,8 @@ function thread(posts: Post[], root: string) {
   const children = new Map<string, Post[]>();
   for (const p of posts) {
     if (p.id === root) continue;
+    // GraphQL取得済みなのに返信先ID(parent)がない投稿は独立した関連投稿のため返信ツリーから除外する。
+    if (!p.visibleOnly && !p.parent) continue;
     const parent = p.parent || root;
     const group = children.get(parent) ?? [];
     group.push(p);
@@ -549,7 +551,15 @@ export function DetailPanel() {
     ? (feed?.profile?.pinned ? feed.posts.find((p) => p.id === feed.profile?.pinned) : undefined) ??
       feed?.posts.find((p) => p.pinned)
     : undefined;
-  const focal = feed?.posts.find((p) => p.id === d.post?.id) ?? d.post;
+  const fetchedFocal = feed?.posts.find((p) => p.id === d.post?.id);
+  const focal =
+    fetchedFocal && (!fetchedFocal.visibleOnly || !d.post || d.post.visibleOnly) ? fetchedFocal : d.post;
+  const replies = d.user
+    ? []
+    : thread(
+        (feed?.posts ?? []).filter((p) => !config.filter.ads || !p.ad),
+        d.post?.id ?? "",
+      );
   return (
     <aside className="detail">
       <header>
@@ -605,9 +615,12 @@ export function DetailPanel() {
           </>
         )}
         {d.user && feed?.profile && !feed.posts.length && <p className="p-4">表示できる投稿はありません。</p>}
+        {!d.user && feed?.updated && !feed.error && !busy && !replies.length && (
+          <p className="p-4">表示できる返信はありません。</p>
+        )}
         {(d.user
           ? (feed?.posts ?? []).filter((p) => p.id !== pinned?.id).map((post) => ({ post, depth: 0 }))
-          : thread(feed?.posts ?? [], d.post?.id ?? "")
+          : replies
         ).map(({ post, depth }) => (
           <div
             key={post.id}

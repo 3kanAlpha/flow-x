@@ -2,7 +2,13 @@ import { BrowserWindow, dialog, Menu, session } from "electron";
 import { type FeedErrorCode, key, type Post, type Profile, type Source } from "../shared";
 import { confirmationCandidate, readIdentity, resolveAvatar, resolveIdentity } from "./identity";
 import { emptyNotifications, parse, parseProfile } from "./posts";
-import { notificationScript, visibleNotifications, visiblePosts, visibleScript } from "./visible";
+import {
+  notificationScript,
+  slicePostDetailVisible,
+  visibleNotifications,
+  visiblePosts,
+  visibleScript,
+} from "./visible";
 
 export const fetchPolicy = {
   maxPool: 4,
@@ -12,6 +18,8 @@ export const fetchPolicy = {
   loadTimeoutMs: 18000,
   settleMs: 1400,
   fallbackWaitMs: 4200,
+  postReplyGraceMs: 1800,
+  postVisibleRetryMs: 1200,
   profilePostWaitMs: 4500,
   moreWaitMs: 6500,
   maxCatchupSteps: 4,
@@ -318,7 +326,13 @@ function operation(s: Source, raw: string) {
   const name = (url.pathname.split("/").pop() ?? "").replace(/(?:V\d+|Query)+$/, "");
   if (!s.post && s.user && ["UserByScreenName", "UserByRestId", "ProfileSpotlights"].includes(name))
     return "profile";
-  if ((s.post ? ["TweetDetail", "TweetResultByRestId"] : operations[s.kind]).includes(name)) return "posts";
+  if (s.post) {
+    if (name === "TweetDetail") return "posts";
+    // TweetResultByRestId は対象ポスト単体のみを返すため、返信を含む TweetDetail の到着を待てるよう区別する。
+    if (name === "TweetResultByRestId") return "focal";
+    return;
+  }
+  if (operations[s.kind].includes(name)) return "posts";
   if (
     !s.post &&
     (s.kind === "ユーザー" || s.kind === "自分の投稿") &&
@@ -349,6 +363,7 @@ type Collector = {
   sawEmptyResponse: boolean;
   sawOtherTab: boolean;
   sawTargetPosts: boolean;
+  sawFocal: boolean;
   sawProfile: boolean;
   error?: CollectorError;
   inFlight: Set<Promise<void>>;
@@ -365,7 +380,7 @@ export type PoolEntry = {
   loaded: boolean;
   lastUsed: number;
   idleTimer?: ReturnType<typeof setTimeout>;
-  pending: Map<string, "posts" | "profile">;
+  pending: Map<string, "posts" | "profile" | "focal">;
   ignored: Set<string>;
   collector?: Collector;
   onLoadDone?: () => void;
@@ -637,7 +652,8 @@ async function createPoolEntry(s: Source): Promise<PoolEntry> {
           const parsed = parse(raw);
           if (parsed.length) {
             col.posts.push(...parsed);
-            col.sawTargetPosts = true;
+            if (type === "focal") col.sawFocal = true;
+            else col.sawTargetPosts = true;
           } else if (entry.source.kind === "通知" || entry.source.kind === "メンション") {
             col.sawEmptyResponse = true;
             if (emptyNotifications(raw)) col.emptyNotifications = true;
@@ -664,6 +680,7 @@ function makeCollector(): { collector: Collector; waitEvent: (ms: number) => Pro
     sawEmptyResponse: false,
     sawOtherTab: false,
     sawTargetPosts: false,
+    sawFocal: false,
     sawProfile: false,
     inFlight: new Set(),
     notify: () => {
@@ -809,9 +826,10 @@ export type FetchResult = {
 async function loadPage(entry: PoolEntry, expected: string): Promise<FetchResult> {
   const s = entry.source;
   const wc = entry.win.webContents;
+  const postPage = !!s.post;
   const profilePage = !s.post && (s.kind === "自分の投稿" || s.kind === "ユーザー");
   const isHomeTab = !s.post && (s.kind === "おすすめ" || s.kind === "フォロー中");
-  const canReadVisible = profilePage || isHomeTab;
+  const canReadVisible = profilePage || isHomeTab || postPage;
   const expectedTab = profilePage ? "投稿" : s.kind;
 
   entry.pending.clear();
@@ -825,6 +843,9 @@ async function loadPage(entry: PoolEntry, expected: string): Promise<FetchResult
   const startedAt = Date.now();
   let loadDoneAt = 0;
   let profilePartialAt = 0;
+  let postFocalOnlyAt = 0;
+  let lastVisibleTryAt = 0;
+  let visibleAttempts = 0;
   let switchedTab = false;
   let triedVisible = false;
   let triedNotifications = false;
@@ -922,17 +943,31 @@ async function loadPage(entry: PoolEntry, expected: string): Promise<FetchResult
         break;
       }
 
-      // GraphQL応答が来ない場合、画面DOMからの補完を試す。
-      if (canReadVisible && !triedVisible && loadDoneAt && now - loadDoneAt >= fetchPolicy.fallbackWaitMs) {
+      // GraphQL応答が来ない場合、画面DOMからの補完を試す（x-webのポスト詳細は初回SSR描画のためDOMから取得する）。
+      const shouldTryVisible = postPage
+        ? loadDoneAt > 0 &&
+          ((visibleAttempts === 0 && now - loadDoneAt >= fetchPolicy.fallbackWaitMs) ||
+            (postFocalOnlyAt > 0 && now - postFocalOnlyAt >= fetchPolicy.postReplyGraceMs) ||
+            (postFocalOnlyAt === 0 &&
+              visibleAttempts > 0 &&
+              visibleAttempts < 3 &&
+              now - lastVisibleTryAt >= fetchPolicy.postVisibleRetryMs))
+        : canReadVisible && !triedVisible && loadDoneAt > 0 && now - loadDoneAt >= fetchPolicy.fallbackWaitMs;
+      if (shouldTryVisible) {
+        const firstTry = !triedVisible;
         triedVisible = true;
-        const domCheck = await inspectDom(entry.win, expectedTab);
-        if (domCheck?.challenge) {
-          entry.ready = false;
-          return {
-            posts: [],
-            error: "[CHALLENGE] X側で確認画面が表示されました。「X画面で確認」から対応してください。",
-            errorCode: "challenge",
-          };
+        visibleAttempts++;
+        lastVisibleTryAt = now;
+        if (firstTry) {
+          const domCheck = await inspectDom(entry.win, expectedTab);
+          if (domCheck?.challenge) {
+            entry.ready = false;
+            return {
+              posts: [],
+              error: "[CHALLENGE] X側で確認画面が表示されました。「X画面で確認」から対応してください。",
+              errorCode: "challenge",
+            };
+          }
         }
         if (onTarget(s, wc.getURL())) {
           const dom = await wc
@@ -940,7 +975,18 @@ async function loadPage(entry: PoolEntry, expected: string): Promise<FetchResult
             .catch(() => undefined);
           if (dom) {
             const page = visiblePosts(dom);
-            if ((!page.kind || page.kind === expectedTab) && page.posts.length) {
+            if (postPage && s.post) {
+              const sliced = slicePostDetailVisible(page.posts, s.post, page.relatedIds);
+              if (sliced.hasFocal) {
+                const graceElapsed = postFocalOnlyAt > 0 && now - postFocalOnlyAt >= fetchPolicy.postReplyGraceMs;
+                if (sliced.posts.length > 1 || graceElapsed) {
+                  collector.posts.push(...sliced.posts);
+                  collector.sawTargetPosts = true;
+                  break;
+                }
+                if (!postFocalOnlyAt) postFocalOnlyAt = now;
+              }
+            } else if ((!page.kind || page.kind === expectedTab) && page.posts.length) {
               collector.posts.push(...page.posts);
               collector.sawTargetPosts = true;
               break;
@@ -950,7 +996,7 @@ async function loadPage(entry: PoolEntry, expected: string): Promise<FetchResult
       }
 
       if (now - startedAt >= fetchPolicy.loadTimeoutMs) {
-        if (collector.profile || collector.emptyNotifications) break;
+        if (collector.profile || collector.emptyNotifications || collector.sawFocal) break;
         const urlIssue = classifyUrl(wc.getURL(), true);
         if (urlIssue === "auth") {
           entry.ready = false;
@@ -1214,7 +1260,7 @@ export async function observe(
     wc = win.webContents,
     d = wc.debugger;
   windows.set(s.account, win);
-  const pending = new Map<string, "posts" | "profile">();
+  const pending = new Map<string, "posts" | "profile" | "focal">();
   const ignored = new Set<string>();
   const target = s.post ? "ポスト詳細" : s.kind;
   const instruction =
@@ -1235,8 +1281,9 @@ export async function observe(
     title(message);
     receive([], message);
   }
+  const postPage = !!s.post;
   const profilePage = !s.post && (s.kind === "自分の投稿" || s.kind === "ユーザー");
-  const canReadVisible = profilePage || (!s.post && (s.kind === "おすすめ" || s.kind === "フォロー中"));
+  const canReadVisible = profilePage || postPage || (!s.post && (s.kind === "おすすめ" || s.kind === "フォロー中"));
   const expectedTab = profilePage ? "投稿" : s.kind;
   let reading = false,
     attempted = false;
@@ -1250,11 +1297,13 @@ export async function observe(
     try {
       const page = visiblePosts(await wc.executeJavaScriptInIsolatedWorld(1001, [{ code: visibleScript }]));
       if (closed || (!manual && received)) return;
-      if (page.kind && page.kind !== expectedTab) {
+      if (!postPage && page.kind && page.kind !== expectedTab) {
         fail(`[TAB] Xの「${expectedTab}」タブを選択してください。`);
         return;
       }
-      if (!page.posts.length) {
+      const extracted =
+        postPage && s.post ? slicePostDetailVisible(page.posts, s.post, page.relatedIds).posts : page.posts;
+      if (!extracted.length) {
         if (manual || (!profilePage && !diagnostic))
           fail(
             `[VIEW ${page.articles}/${page.links}] 表示中の投稿を識別できません。タブを確認して Ctrl+Enter で再試行してください。`,
@@ -1268,13 +1317,13 @@ export async function observe(
         fail("[ACCOUNT] 登録したアカウントと一致しません。");
         return;
       }
-      if (!manual && !page.kind && diagnostic.startsWith("[TAB]")) return;
+      if (!manual && !postPage && !page.kind && diagnostic.startsWith("[TAB]")) return;
       attempted = true;
-      if (!page.kind || !user) {
+      if ((!postPage && !page.kind) || !user) {
         const result = await dialog.showMessageBox(win, {
           type: "question",
-          message: `@${expected} の「${s.kind}」を表示していますか？`,
-          detail: "アカウントとタブを確認してから、表示中の投稿を取り込んでください。",
+          message: `@${expected} の「${target}」を表示していますか？`,
+          detail: "アカウントと表示内容を確認してから、表示中の投稿を取り込んでください。",
           buttons: ["表示中の投稿を取り込む", "キャンセル"],
           defaultId: 1,
           cancelId: 1,
@@ -1287,10 +1336,10 @@ export async function observe(
       cooldowns.delete(s.account);
       const ownLower = expected.toLowerCase();
       const detectedAvatar =
-        info.avatar ?? page.posts.find((p) => !p.noticeOnly && p.user.toLowerCase() === ownLower && p.avatar)?.avatar;
+        info.avatar ?? extracted.find((p) => !p.noticeOnly && p.user.toLowerCase() === ownLower && p.avatar)?.avatar;
       if (detectedAvatar) onAvatar?.(detectedAvatar);
-      title(`表示中の${page.posts.length}件を取得しました。Ctrl+Enter で追加の取り込みができます`);
-      receive(page.posts);
+      title(`表示中の${extracted.length}件を取得しました。Ctrl+Enter で追加の取り込みができます`);
+      receive(extracted);
     } catch {
       if (!closed && !received) fail("[VIEW] 画面を読み取れません。対象のX画面を開いて再試行してください。");
     } finally {
@@ -1413,7 +1462,7 @@ export async function observe(
       );
       const profile = type === "profile" ? parseProfile(raw, s.user) : undefined;
       if (type === "profile" && !profile) return;
-      const posts = type === "posts" ? parse(raw) : [];
+      const posts = type === "posts" || type === "focal" ? parse(raw) : [];
       let empty = false;
       if (!posts.length && (s.kind === "通知" || s.kind === "メンション") && onTarget(s, wc.getURL())) {
         empty = emptyNotifications(raw);
@@ -1467,7 +1516,7 @@ export async function observe(
             (profile && profile.user.toLowerCase() === ownLower ? profile.avatar : undefined) ??
             posts.find((p) => !p.noticeOnly && p.user.toLowerCase() === ownLower && p.avatar)?.avatar;
           if (detectedAvatar) onAvatar?.(detectedAvatar);
-          received ||= !profilePage || !!posts.length;
+          received ||= type !== "focal" && (!profilePage || !!posts.length);
           if (profile && diagnostic) {
             receive([], diagnostic, profile);
             return;
@@ -1477,7 +1526,9 @@ export async function observe(
           title(
             profilePage && !received
               ? "プロフィールを取得しました。投稿を確認中です（Ctrl+Enter で取り込み）"
-              : `${target}を取得しました。画面を閉じてFlowに戻れます`,
+              : type === "focal" && !received
+                ? "対象ポストを取得しました。返信を確認中です（Ctrl+Enter で取り込み）"
+                : `${target}を取得しました。画面を閉じてFlowに戻れます`,
           );
           receive(posts, undefined, profile);
           return;

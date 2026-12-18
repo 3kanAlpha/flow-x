@@ -229,6 +229,14 @@ function attachments(tweet: Record<string, unknown>, legacy: Record<string, unkn
   }
   return { media: [...items.values()], links, refs, targets };
 }
+// 「返信先」表示と重複する本文先頭の @handle だけを除去し、返信先と異なるユーザーへのメンションは維持する。
+export function stripReplyPrefix(text: string, reply: string, hasAttachment = false) {
+  const trimmed = text.trim();
+  const target = handle.safeParse(reply).data;
+  if (!trimmed || !target) return trimmed;
+  const stripped = trimmed.replace(new RegExp(`^@${target}(?=$|\\s)[ \\t\\r\\n]*`, "i"), "");
+  return stripped || hasAttachment ? stripped : trimmed;
+}
 function post(raw: unknown, depth = 0): Post | undefined {
   if (depth > 2) return;
   const root = obj(raw),
@@ -306,6 +314,9 @@ function post(raw: unknown, depth = 0): Post | undefined {
       : Date.parse(str(l.created_at)) || 0;
   const quote = post(obj(t.quoted_status_result ?? t.quoted_tweet_results).result, depth + 1);
   if (!text.trim() && !media.length && !quote && !card) return;
+  const reply = str(l.in_reply_to_screen_name ?? details.in_reply_to_screen_name);
+  const decoded = text.replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">").trim();
+  const cleanText = stripReplyPrefix(decoded, reply, !!(media.length || quote || card));
   return {
     id,
     user,
@@ -319,10 +330,10 @@ function post(raw: unknown, depth = 0): Post | undefined {
     ),
     locked: !!(obj(u.privacy).protected ?? a.protected),
     bio: str(a.description || obj(u.profile_bio).description),
-    text: text.replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">").trim(),
+    text: cleanText,
     media,
     time: created,
-    reply: str(l.in_reply_to_screen_name ?? details.in_reply_to_screen_name),
+    reply,
     parent: str(l.in_reply_to_status_id_str ?? details.in_reply_to_status_id_str),
     quote,
     stats: [
@@ -442,15 +453,45 @@ function legacyNotifications(payload: unknown) {
   }
   return result;
 }
+const RELATED_SECTION = /^(?:RelatedTweet|DiscoverMore|MoreTweets|Related)$/i;
+const RELATED_LABEL =
+  /^(?:さらに見つける|もっと見つける|もっと探す|関連するポスト|関連ポスト|関連するツイート|関連ツイート|その他のポスト|おすすめのポスト|X全体から|Discover more|Related posts?|More posts?|Related tweets?|More to explore|More from X|Sourced from across X)$/i;
+function isRelatedConversationNode(o: Record<string, unknown>) {
+  const section = str(
+    obj(obj(obj(o.clientEventInfo).details).conversationDetails).conversationSection ??
+      obj(obj(obj(obj(o.content).clientEventInfo).details).conversationDetails).conversationSection,
+  );
+  if (section && RELATED_SECTION.test(section)) return true;
+  const entryId = str(o.entryId ?? o.entry_id);
+  return /^(?:tweetdetail-related|related[-_]|discover[-_]|label-discover)/i.test(entryId);
+}
+function isRelatedDividerEntry(v: unknown) {
+  const o = obj(v);
+  const content = obj(o.content);
+  const itemContent = obj(content.itemContent);
+  const label = str(
+    itemContent.text ??
+      obj(itemContent.header).text ??
+      obj(content.header).text ??
+      o.text,
+  ).trim();
+  if (label && RELATED_LABEL.test(label)) return true;
+  const entryId = str(o.entryId ?? o.entry_id);
+  return /^label[-_]/i.test(entryId) && /(?:discover|related|more)/i.test(entryId);
+}
 export function parse(payload: unknown) {
   const found = new Map<string, Post>();
-  function visit(v: unknown, depth: number, ad = false, pinned = false) {
+  function visit(v: unknown, depth: number, ad = false, pinned = false, inThread = false) {
     if (depth > 35 || !v || typeof v !== "object") return;
     if (Array.isArray(v)) {
-      for (const entry of v) visit(entry, depth + 1, ad, pinned);
+      for (const entry of v) {
+        if (inThread && isRelatedDividerEntry(entry)) break;
+        visit(entry, depth + 1, ad, pinned, inThread);
+      }
       return;
     }
     const o = v as Record<string, unknown>;
+    if (isRelatedConversationNode(o)) return;
     const promoted =
       ad ||
       !!o.promotedMetadata ||
@@ -491,7 +532,9 @@ export function parse(payload: unknown) {
       if (p) found.set(p.id, { ...p, ad: promoted, pinned: isPinned || undefined });
       return;
     }
-    for (const item of Object.values(o)) visit(item, depth + 1, promoted, isPinned);
+    for (const [k, item] of Object.entries(o)) {
+      visit(item, depth + 1, promoted, isPinned, inThread || k === "threaded_conversation_with_injections_v2");
+    }
   }
   visit(payload, 0);
   for (const p of legacyNotifications(payload)) found.set(p.id, p);

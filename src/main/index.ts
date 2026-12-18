@@ -172,9 +172,10 @@ async function run(a: Action): Promise<Result> {
       ) {
         if (!accounts.has(s.account)) return;
         const old = store.get(k);
+        const base = s.post && a.type === "refresh" ? [] : old.posts;
         const next: Feed = {
           profile: profile ?? old.profile,
-          posts: error ? old.posts : merge(old.posts, posts, strategy),
+          posts: error ? old.posts : merge(base, posts, strategy),
           updated: error ? old.updated : meta?.keepUpdated && old.updated ? old.updated : Date.now(),
           error,
           errorCode: error ? meta?.errorCode : undefined,

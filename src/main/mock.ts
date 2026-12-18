@@ -91,6 +91,7 @@ export function samples(s: Source, start: number, count = 30): Post[] {
     if (s.kind === "通知" || s.kind === "メンション")
       p.notice = s.kind === "通知" ? "さんがいいねしました" : "さんからのメンション";
     if (s.post || j === 3) p.reply = "aoi";
+    if (s.post) p.parent = s.post;
     return p;
   });
 }
