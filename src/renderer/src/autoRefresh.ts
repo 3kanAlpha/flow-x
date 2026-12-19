@@ -1,8 +1,18 @@
-import { type Config, effectiveRefreshInterval, type Feed, key, type Source } from "../../shared";
+import {
+  type ActiveRefreshInterval,
+  type Column,
+  type Config,
+  effectiveRefreshInterval,
+  type Feed,
+  key,
+  type RefreshInterval,
+  type Source,
+} from "../../shared";
 
 export const VISIBILITY_SETTLE_MS = 1800;
 export const MAX_BACKOFF_MS = 5 * 60 * 1000;
 export const JITTER_MAX_MS = 1500;
+export const TOP_SCROLL_THRESHOLD_PX = 4;
 
 export type AutoRefreshPauseReason = "auth" | "challenge";
 
@@ -29,7 +39,7 @@ type ScheduledTimer = {
 
 type RefreshTarget = {
   source: Source;
-  intervalSec: 30 | 60;
+  intervalSec: ActiveRefreshInterval;
 };
 
 function activeWorkspace(config: Config) {
@@ -44,10 +54,56 @@ export function emptyAutoRefreshStatus(): AutoRefreshStatus {
   };
 }
 
-export function computeBackoffMs(intervalSec: 30 | 60, failureCount: number) {
+export function computeBackoffMs(intervalSec: ActiveRefreshInterval, failureCount: number) {
   const baseMs = intervalSec * 1000;
   if (failureCount <= 0) return baseMs;
   return Math.min(baseMs * 2 ** failureCount, MAX_BACKOFF_MS);
+}
+
+export type AutoScrollDecisionInput = {
+  autoRefreshTriggered: boolean;
+  ready: boolean;
+  windowVisible: boolean;
+  columnVisible: boolean;
+  effectiveIntervalSec: RefreshInterval;
+  scrollTop: number;
+  dataIds: readonly string[];
+  prevDataIds: ReadonlySet<string>;
+  readId: string;
+};
+
+// 定期自動更新で新着が増え、表示中の有効カラムが最上部にあるときだけ最新位置へ追従する。
+export function shouldAutoScrollToTop(input: AutoScrollDecisionInput): boolean {
+  if (
+    !input.autoRefreshTriggered ||
+    !input.ready ||
+    !input.windowVisible ||
+    !input.columnVisible ||
+    input.effectiveIntervalSec <= 0 ||
+    input.scrollTop > TOP_SCROLL_THRESHOLD_PX ||
+    !input.dataIds.length
+  ) {
+    return false;
+  }
+  const readIndex = input.readId ? input.dataIds.indexOf(input.readId) : -1;
+  const unreadIds = readIndex >= 0 ? input.dataIds.slice(0, readIndex) : input.dataIds;
+  return unreadIds.some((id) => !input.prevDataIds.has(id));
+}
+
+// 保留モード以外（自動・手動）は新着が先頭へ即挿入されるため、
+// すでに最上部を表示中であれば未読バッジを残さず既読位置を最新へ揃える。
+export function shouldClearUnreadAtTop(input: {
+  mode: Column["mode"];
+  ready: boolean;
+  scrollTop: number;
+  count: number;
+}): boolean {
+  return (
+    input.mode !== "保留" &&
+    input.ready &&
+    input.count > 0 &&
+    input.scrollTop <= TOP_SCROLL_THRESHOLD_PX
+  );
 }
 
 export class AutoRefreshScheduler {

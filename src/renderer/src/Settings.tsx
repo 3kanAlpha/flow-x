@@ -255,7 +255,9 @@ function Editor({ col }: { col?: Column }) {
             全体設定（現在: {config.refreshInterval === 0 ? "無効" : `${config.refreshInterval}秒`}）
           </option>
           <option value={0}>自動更新無効</option>
+          <option value={15}>15秒</option>
           <option value={30}>30秒</option>
+          <option value={45}>45秒</option>
           <option value={60}>60秒</option>
         </select>
       </label>
@@ -439,7 +441,9 @@ function Settings() {
             onChange={(e) => save({ refreshInterval: Number(e.target.value) as Config["refreshInterval"] })}
           >
             <option value={0}>自動更新無効</option>
+            <option value={15}>15秒</option>
             <option value={30}>30秒</option>
+            <option value={45}>45秒</option>
             <option value={60}>60秒</option>
           </select>
         </label>

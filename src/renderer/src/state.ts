@@ -24,6 +24,7 @@ type State = {
   loading: Record<string, "refresh" | "more">;
   moreStopped: Record<string, boolean>;
   autoRefresh: AutoRefreshStatus;
+  autoRefreshSeq: Record<string, number>;
   message: string;
   modal: string;
   focus: string;
@@ -40,6 +41,7 @@ export const useApp = create<State>(() => ({
   loading: {},
   moreStopped: {},
   autoRefresh: emptyAutoRefreshStatus(),
+  autoRefreshSeq: {},
   message: "",
   modal: "",
   focus: "",
@@ -83,7 +85,14 @@ export function detail(d?: Detail) {
   set({ history: [...history.slice(0, index + 1), d], index: index + 1, menu: undefined });
 }
 export function receive(k: string, feed: Feed) {
-  set((s) => ({ feeds: { ...s.feeds, [k]: feed } }));
+  const autoHit = inFlightAuto.has(k) && !feed.error;
+  if (autoHit) inFlightAuto.delete(k);
+  set((s) => ({
+    feeds: { ...s.feeds, [k]: feed },
+    autoRefreshSeq: autoHit
+      ? { ...s.autoRefreshSeq, [k]: (s.autoRefreshSeq[k] ?? 0) + 1 }
+      : s.autoRefreshSeq,
+  }));
   const accountId = k.split(":")[0];
   if (accountId) autoScheduler.recordFeedPush(k, accountId, feed);
 }
@@ -93,6 +102,7 @@ export function receiveAvatar(accountId: string, avatar: string) {
 }
 
 const pending = new Set<string>();
+const inFlightAuto = new Set<string>();
 const autoFetchedAt = new Map<string, number>();
 const AUTO_FETCH_COOLDOWN_MS = 5 * 60 * 1000;
 
@@ -137,6 +147,7 @@ export async function load(
   const k = key(s);
   if (pending.has(k)) return;
   pending.add(k);
+  if (type === "refresh" && opts.auto) inFlightAuto.add(k);
   if (type === "refresh") autoScheduler.recordRefreshStart(k);
   if (type === "refresh" || type === "more") {
     set((st) => ({
@@ -167,6 +178,7 @@ export async function load(
     throw err;
   } finally {
     pending.delete(k);
+    if (type === "refresh" && opts.auto) inFlightAuto.delete(k);
     if (type === "refresh" || type === "more") {
       set((st) => {
         const next = { ...st.loading };

@@ -716,7 +716,9 @@ describe("設定とキャッシュ", () => {
   it("不正な設定ファイルを拒否する", () => {
     expect(schema.safeParse({ ...defaults(), spaces: [] }).success).toBe(false);
     expect(schema.safeParse({ ...defaults(), accent: "url(x)" }).success).toBe(false);
-    expect(schema.safeParse({ ...defaults(), refreshInterval: 15 }).success).toBe(false);
+    expect(schema.safeParse({ ...defaults(), refreshInterval: 10 }).success).toBe(false);
+    expect(schema.safeParse({ ...defaults(), refreshInterval: 15 }).success).toBe(true);
+    expect(schema.safeParse({ ...defaults(), refreshInterval: 45 }).success).toBe(true);
   });
   it("旧設定ファイルに自動更新間隔がなくても既定値で復元できる", () => {
     const base = defaults();

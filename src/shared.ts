@@ -1,11 +1,25 @@
 import { z } from "zod";
 export const kinds = ["フォロー中", "おすすめ", "通知", "メンション", "自分の投稿", "ユーザー"] as const;
-export const refreshIntervals = [0, 30, 60] as const;
+export const refreshIntervals = [0, 15, 30, 45, 60] as const;
 export type RefreshInterval = (typeof refreshIntervals)[number];
-export const columnRefreshIntervals = [-1, 0, 30, 60] as const;
+export type ActiveRefreshInterval = Exclude<RefreshInterval, 0>;
+export const columnRefreshIntervals = [-1, 0, 15, 30, 45, 60] as const;
 export type ColumnRefreshInterval = (typeof columnRefreshIntervals)[number];
-const refreshIntervalSchema = z.union([z.literal(0), z.literal(30), z.literal(60)]);
-const columnRefreshIntervalSchema = z.union([z.literal(-1), z.literal(0), z.literal(30), z.literal(60)]);
+const refreshIntervalSchema = z.union([
+  z.literal(0),
+  z.literal(15),
+  z.literal(30),
+  z.literal(45),
+  z.literal(60),
+]);
+const columnRefreshIntervalSchema = z.union([
+  z.literal(-1),
+  z.literal(0),
+  z.literal(15),
+  z.literal(30),
+  z.literal(45),
+  z.literal(60),
+]);
 export const handle = z.string().regex(/^[A-Za-z0-9_]{1,15}$/);
 const id = z.uuid();
 const name = z.string().max(100);

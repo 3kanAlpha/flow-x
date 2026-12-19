@@ -15,9 +15,19 @@ import {
   UsersRound,
   Waves,
 } from "lucide-react";
-import { type CSSProperties, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { type Column, effectiveRefreshInterval, key, link, type Position } from "../../shared";
+import { shouldAutoScrollToTop, shouldClearUnreadAtTop } from "./autoRefresh";
 import { Card, copy, DetailPanel, Menu, Viewer } from "./Post";
 import { AccountFace, Button, Modal } from "./Settings";
 import { UrlTooltipHost } from "./UrlTooltip";
@@ -52,6 +62,7 @@ function Timeline({ col: c, deckRef }: { col: Column; deckRef: RefObject<HTMLDiv
   const busy = useApp((s) => s.loading[feedKey]);
   const stopped = useApp((s) => !!s.moreStopped[feedKey]);
   const autoRefresh = useApp((s) => s.autoRefresh);
+  const autoRefreshSeq = useApp((s) => s.autoRefreshSeq[feedKey] ?? 0);
   const account = config.accounts.find((a) => a.id === c.account);
   const { attributes, listeners, setNodeRef, transform, transition } = useSortable({ id: c.id });
   const sectionRef = useRef<HTMLElement | null>(null);
@@ -105,23 +116,32 @@ function Timeline({ col: c, deckRef }: { col: Column; deckRef: RefObject<HTMLDiv
   const density = c.density < 0 ? config.density : c.density;
   const active = c.id === focus;
   const [width, resize] = useState(0);
+  const visibleRef = useRef(true);
   useEffect(() => {
     const el = sectionRef.current;
     const root = deckRef.current;
     if (!el || typeof IntersectionObserver === "undefined") {
+      visibleRef.current = true;
       setColumnVisible(c.id, true);
-      return () => setColumnVisible(c.id, false);
+      return () => {
+        visibleRef.current = false;
+        setColumnVisible(c.id, false);
+      };
     }
     const observer = new IntersectionObserver(
       (entries) => {
         const entry = entries[entries.length - 1];
-        if (entry) setColumnVisible(c.id, entry.isIntersecting);
+        if (entry) {
+          visibleRef.current = entry.isIntersecting;
+          setColumnVisible(c.id, entry.isIntersecting);
+        }
       },
       { root, threshold: 0.05 },
     );
     observer.observe(el);
     return () => {
       observer.disconnect();
+      visibleRef.current = false;
       setColumnVisible(c.id, false);
     };
   }, [c.id, deckRef]);
@@ -181,6 +201,49 @@ function Timeline({ col: c, deckRef }: { col: Column; deckRef: RefObject<HTMLDiv
     if (position.offset) requestAnimationFrame(() => virtual.scrollBy(position.offset));
     if (!position.read) remember({ ...position, top: rows[0].id, read: rows[0].id });
   }, [position, rows]);
+  const lastAutoSeqRef = useRef(autoRefreshSeq);
+  const prevDataIdsRef = useRef<Set<string>>(new Set(data.map((p) => p.id)));
+  useLayoutEffect(() => {
+    const dataIds = data.map((p) => p.id);
+    const autoRefreshTriggered = autoRefreshSeq > lastAutoSeqRef.current;
+    if (autoRefreshTriggered) lastAutoSeqRef.current = autoRefreshSeq;
+    const el = ref.current;
+    const shouldFollow =
+      !!el &&
+      !!position &&
+      shouldAutoScrollToTop({
+        autoRefreshTriggered,
+        ready: ready.current,
+        windowVisible: typeof document === "undefined" || !document.hidden,
+        columnVisible: visibleRef.current,
+        effectiveIntervalSec: effectiveInterval,
+        scrollTop: el.scrollTop,
+        dataIds,
+        prevDataIds: prevDataIdsRef.current,
+        readId: position.read,
+      });
+    prevDataIdsRef.current = new Set(dataIds);
+    if (shouldFollow && data.length) {
+      remember({ top: data[0].id, read: data[0].id, offset: 0 });
+      virtual.scrollToOffset(0);
+      return;
+    }
+    if (
+      el &&
+      position &&
+      data.length &&
+      shouldClearUnreadAtTop({
+        mode: c.mode,
+        ready: ready.current,
+        scrollTop: el.scrollTop,
+        count,
+      })
+    ) {
+      if (position.read) mark(position.read);
+      remember({ top: data[0].id, read: data[0].id, offset: 0 });
+      virtual.scrollToOffset(0);
+    }
+  }, [autoRefreshSeq, c.mode, count, data, effectiveInterval, position]);
   function remember(p: Position) {
     restore(p);
     pendingPosition.current = p;
@@ -197,8 +260,22 @@ function Timeline({ col: c, deckRef }: { col: Column; deckRef: RefObject<HTMLDiv
     const el = ref.current;
     if (!el || !ready.current || !position) return;
     const top = virtual.getVirtualItems().find((v) => v.end > el.scrollTop);
-    if (top && rows[top.index])
-      remember({ ...position, top: rows[top.index].id, offset: el.scrollTop - top.start });
+    if (top && rows[top.index]) {
+      if (
+        data.length &&
+        shouldClearUnreadAtTop({
+          mode: c.mode,
+          ready: ready.current,
+          scrollTop: el.scrollTop,
+          count,
+        })
+      ) {
+        if (position.read) mark(position.read);
+        remember({ top: data[0].id, read: data[0].id, offset: 0 });
+      } else {
+        remember({ ...position, top: rows[top.index].id, offset: el.scrollTop - top.start });
+      }
+    }
     const blocked =
       feed?.errorCode === "auth" ||
       feed?.errorCode === "challenge" ||
