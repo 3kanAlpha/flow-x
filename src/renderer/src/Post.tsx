@@ -530,7 +530,7 @@ export function DetailPanel() {
   const fetchedFocal = feed?.posts.find((p) => p.id === d.post?.id);
   const focal =
     fetchedFocal && (!fetchedFocal.visibleOnly || !d.post || d.post.visibleOnly) ? fetchedFocal : d.post;
-  const replies = d.user ? [] : thread(feed?.posts ?? [], d.post?.id ?? "");
+  const replies = d.user ? [] : thread(feed?.posts ?? [], d.post?.id ?? "", focal?.user);
   return (
     <aside className="detail">
       <header>

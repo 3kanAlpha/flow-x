@@ -46,6 +46,8 @@ export function samples(s: Source, start: number, count = 30): Post[] {
       j === 4
         ? `${bodies[4].repeat(9)} 詳細ログ https://notes.example.org/journals/2026/seasonal-observation-archive/entry-042 続きのメモ。`
         : bodies[j];
+    const replyRt = (i * 7) % 19;
+    const replyLike = (i * 17 + 3) % 97;
     const p: Post = {
       id: String(n),
       user,
@@ -56,7 +58,9 @@ export function samples(s: Source, start: number, count = 30): Post[] {
       media: [],
       verified: j === 1,
       locked: j === 4,
-      stats: ["2", "8", "31", "425"],
+      stats: s.post
+        ? [String(i % 5), String(replyRt), String(replyLike), String(120 + (replyRt + replyLike) * 9)]
+        : ["2", "8", "31", "425"],
     };
     if (j === 1) {
       p.link =
