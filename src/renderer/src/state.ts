@@ -2,6 +2,7 @@ import { RE2JS } from "re2js";
 import { create } from "zustand";
 import {
   type Action,
+  type Account,
   type Column,
   type Config,
   defaults,
@@ -51,10 +52,10 @@ export const useApp = create<State>(() => ({
 export const set = useApp.setState,
   get = useApp.getState;
 let timer: number;
-export function toast(message: string) {
+export function toast(message: string, duration = 5500) {
   set({ message });
   clearTimeout(timer);
-  timer = window.setTimeout(() => set({ message: "" }), 5500);
+  timer = window.setTimeout(() => set({ message: "" }), duration);
 }
 export async function run(a: Action, opts: { silent?: boolean } = {}) {
   const result = await window.flow.run(a);
@@ -211,6 +212,20 @@ export async function hydrateDetail(s: Source) {
   await load(s, "refresh");
 }
 
+export function refreshAfterPost(account: Account) {
+  const { autoRefresh, history, index, feeds } = get();
+  if (autoRefresh.pausedAccounts[account.id] || autoRefresh.rateLimitedAccounts[account.id] > Date.now())
+    return;
+  const own = (user?: string) => user?.toLowerCase() === account.handle.toLowerCase();
+  const shown = history[index];
+  const visible = workspace().columns.some(
+    (c) => c.account === account.id && (c.kind === "自分の投稿" || (c.kind === "ユーザー" && own(c.user))),
+  );
+  if (!visible && !(shown?.account === account.id && own(shown.user))) return;
+  const source: Source = { account: account.id, user: account.handle, kind: "ユーザー" };
+  if ((feeds[key(source)]?.retryAt ?? 0) > Date.now()) return;
+  void load(source, "refresh", { auto: true });
+}
 export function refreshWorkspace() {
   const { config } = get();
   const seen = new Set<string>();

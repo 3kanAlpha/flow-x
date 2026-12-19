@@ -170,7 +170,20 @@ export function effectiveRefreshInterval(
   return col.refreshInterval === -1 ? globalInterval : col.refreshInterval;
 }
 export const link = (p: Post) => `https://x.com/${p.user}/status/${p.id}`;
+export type ComposePhase =
+  "idle" | "loading" | "ready" | "pending" | "success" | "failure" | "unknown" | "cancelled" | "error";
+export type ComposeState = {
+  phase: ComposePhase;
+  account?: string;
+  draft: boolean;
+  message?: string;
+  shortcut?: string;
+};
 export type Action =
+  | { type: "compose"; command: "select" | "status" | "close" | "discard" | "retry"; id?: string }
+  | { type: "intentPreview"; id: string; manual?: boolean }
+  | { type: "intentStatus" }
+  | { type: "closePreview" }
   | { type: "init" }
   | { type: "save"; config: Config }
   | { type: "login"; id?: string }
@@ -180,6 +193,9 @@ export type Action =
   | { type: "open" | "copyImage" | "saveImage"; url: string }
   | { type: "clear" | "export" | "import" | "quit" };
 export type Result = {
+  composer?: ComposeState;
+  diagnosis?: string;
+  observing?: boolean;
   mock?: boolean;
   config?: Config;
   account?: Account;

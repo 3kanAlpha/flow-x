@@ -8,6 +8,7 @@ import {
   Columns3,
   GripVertical,
   Layers,
+  PenLine,
   Plus,
   RefreshCw,
   Settings2,
@@ -31,6 +32,7 @@ import { shouldAutoScrollToTop, shouldClearUnreadAtTop } from "./autoRefresh";
 import { Card, copy, DetailPanel, Menu, Viewer } from "./Post";
 import { AccountFace, Button, Modal } from "./Settings";
 import { UrlTooltipHost } from "./UrlTooltip";
+import { Composer } from "./Composer";
 import {
   change,
   columns,
@@ -492,6 +494,8 @@ function Timeline({ col: c, deckRef }: { col: Column; deckRef: RefObject<HTMLDiv
   );
 }
 function App() {
+  const composing = useApp((s) => s.modal === "投稿");
+  const createPost = () => modal(get().config.accounts.length ? "投稿" : "アカウント");
   const { config: c, avatars, mock, message, index, image, loading } = useApp();
   const w = workspace(c);
   const deckRef = useRef<HTMLDivElement>(null);
@@ -515,6 +519,21 @@ function App() {
       if (s.image || e.target instanceof HTMLSelectElement) return;
       if (e.ctrlKey && e.key === ",") modal("設定");
       const k = e.key.toLowerCase();
+      if (
+        k === "n" &&
+        !s.menu &&
+        !e.isComposing &&
+        !e.repeat &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey &&
+        !e.altKey &&
+        !(e.target instanceof HTMLElement && e.target.closest("input,textarea,[contenteditable]"))
+      ) {
+        e.preventDefault();
+        createPost();
+        return;
+      }
       if (k === "h" || k === "l") {
         const cols = workspace().columns;
         const next =
@@ -551,6 +570,14 @@ function App() {
         <Waves className="logo" />
         <button className="plus" aria-label="追加メニュー" onClick={() => modal("カラムを追加")}>
           <Plus />
+        </button>
+        <button
+          className="composeButton"
+          aria-label="ポストを作成"
+          title="ポストを作成（N）"
+          onClick={createPost}
+        >
+          <PenLine />
         </button>
         <Button title="アカウント" click={() => modal("アカウント")}>
           <UsersRound />
@@ -652,7 +679,7 @@ function App() {
           {index >= 0 && <DetailPanel key={index} />}
         </div>
       </div>
-      <Modal />
+      {composing ? <Composer /> : <Modal />}
       <Menu />
       {image && <Viewer />}
       {message && <div className="toast">{message}</div>}

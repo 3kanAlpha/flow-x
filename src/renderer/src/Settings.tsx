@@ -291,7 +291,85 @@ function Editor({ col }: { col?: Column }) {
     </form>
   );
 }
+function IntentPreview({
+  account,
+  manual,
+  mock,
+  close,
+}: {
+  account: Account;
+  manual: boolean;
+  mock: boolean;
+  close: () => void;
+}) {
+  const id = account.id;
+  const [phase, setPhase] = useState("");
+  const [status, update] = useState("投稿画面を確認しています…");
+  useEffect(() => {
+    let active = true;
+    let poll: number | undefined;
+    const refresh = async () => {
+      const result = await run({ type: "intentStatus" }, { silent: true }).catch(() => undefined);
+      if (!active || !result?.diagnosis) return;
+      setPhase(result.diagnosis);
+      if (result.observing) poll = window.setTimeout(refresh, 350);
+    };
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      const seconds = Math.floor((Date.now() - started) / 1000);
+      if (seconds >= 35) {
+        window.clearInterval(timer);
+        active = false;
+        update("診断処理から応答がありません。閉じて再度お試しください。");
+        void run({ type: "closePreview" }).catch(() => {});
+      } else update(`投稿画面を確認しています…（${seconds}秒経過・診断期限30秒）`);
+    }, 1000);
+    void run({ type: "intentPreview", id, manual }, { silent: true })
+      .then((result) => {
+        if (active) update(result.diagnosis ?? result.error ?? "診断を開始できませんでした。");
+        if (active && manual && result.diagnosis) void refresh();
+      })
+      .catch(() => {
+        if (active) update("診断処理との通信に失敗しました。");
+      })
+      .finally(() => window.clearInterval(timer));
+    return () => {
+      active = false;
+      window.clearTimeout(poll);
+      window.clearInterval(timer);
+      void run({ type: "closePreview" }).catch(() => {});
+    };
+  }, [id, manual]);
+  return (
+    <Dialog.Root
+      open
+      onOpenChange={(v) => {
+        if (!v) close();
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Content
+          aria-describedby={undefined}
+          style={{ position: "fixed", inset: 0, zIndex: 1000, background: "#13161b", padding: 16 }}
+        >
+          <header className="flex items-center justify-between">
+            <Dialog.Title>
+              {manual
+                ? `${mock ? "モック・送信なし" : "実投稿可能"} ／ @${account.handle}`
+                : `投稿診断 ／ ${mock ? "モック" : "X"}・閲覧のみ`}
+            </Dialog.Title>
+            <button onClick={close}>診断を閉じる</button>
+          </header>
+          <p role="status">
+            {status} {phase && <strong>{phase}</strong>}
+          </p>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
 function Accounts() {
+  const [preview, setPreview] = useState<{ account: Account; manual: boolean }>();
   const {
     config: { accounts },
     avatars,
@@ -387,12 +465,35 @@ function Accounts() {
             <button disabled={busy} onClick={() => login(a.id)}>
               再ログイン
             </button>
+            {import.meta.env.DEV && (
+              <div className="flex flex-wrap gap-2">
+                <button disabled={busy} onClick={() => setPreview({ account: a, manual: false })}>
+                  {mock ? "モック投稿診断" : "固定の診断文をXでプレビュー"}
+                </button>
+                <button
+                  disabled={busy}
+                  onClick={() => {
+                    if (
+                      !mock &&
+                      !confirm(
+                        `@${a.handle} の投稿操作を検証します。\nX のボタンや Ctrl+Enter で実際に投稿される可能性があります。投稿先を確認し、1件だけお試しください。\n投稿画面を開きますか？`,
+                      )
+                    )
+                      return;
+                    setPreview({ account: a, manual: true });
+                  }}
+                >
+                  {mock ? "モック投稿操作を検証" : "投稿操作を検証（実投稿可能）"}
+                </button>
+              </div>
+            )}
           </fieldset>
         );
       })}
       <button className="primary" disabled={busy} onClick={() => login()}>
         <UserRound /> {busy ? "ログイン中…" : "アカウントを追加"}
       </button>
+      {preview && <IntentPreview {...preview} mock={mock} close={() => setPreview(undefined)} />}
     </>
   );
 }

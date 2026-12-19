@@ -35,6 +35,12 @@ async function main() {
     await p.locator("fieldset .accountAvatar img").first().waitFor();
     await click("閉じる");
     await p.locator(".badge img").first().waitFor();
+    // 単一アカウントでは即座に選択し、モックだけで投稿画面を開く。
+    await p.keyboard.press("n");
+    await p.locator(".composerStatus").getByText(/Ctrl \+ Enter/).waitFor({ timeout: 10000 });
+    assert.equal(await p.locator('.composerAccounts [aria-pressed="true"]').count(), 1);
+    await p.locator(".composer").getByRole("button", { name: "閉じる" }).click();
+    await p.locator(".composer").waitFor({ state: "detached" });
     await click("追加メニュー");
     await click("追加");
     await p.locator(".column article").first().waitFor();
@@ -54,6 +60,11 @@ async function main() {
     await click("アカウントを追加");
     await p.locator("fieldset").nth(1).waitFor();
     await click("閉じる");
+    await click("ポストを作成");
+    await p.getByText("投稿するアカウントを選択してください").waitFor();
+    assert.equal(await p.locator('.composerAccounts [aria-pressed="true"]').count(), 0);
+    await p.keyboard.press("Escape");
+    await p.locator(".composer").waitFor({ state: "detached" });
     await p.getByRole("button", { name: "カラム設定" }).nth(1).click();
     await p.locator("form select").first().selectOption({ index: 2 });
     await click("通知");

@@ -28,6 +28,8 @@ import {
 } from "../shared";
 import { avatarKey, avatarURL, preferredAvatarURLs } from "./identity";
 import { mockAvatarSvg, samples } from "./mock";
+import { closePreview, preview, trialStatus } from "./preview";
+import { compose, confirmQuit, hasComposition } from "./composer";
 import { type MergeStrategy, mediaURL, merge } from "./posts";
 import { Store } from "./store";
 import { closeAccount, closeHidden, destroyAll, fetchFeed, login, observe, partition, windows } from "./x";
@@ -87,6 +89,30 @@ async function syncAccountAvatar(accountId: string, rawUrl?: string): Promise<st
 async function run(a: Action): Promise<Result> {
   const config = store.config;
   switch (a.type) {
+    case "compose": {
+      const command = z.enum(["select", "status", "close", "discard", "retry"]).parse(a.command);
+      if (command === "select" && a.id && windows.has(a.id))
+        return { error: "開いているX画面を閉じてください。" };
+      return {
+        composer: await compose(main, { ...a, command }, config.accounts, (id) =>
+          mock ? undefined : partition(id),
+        ),
+      };
+    }
+    case "intentPreview": {
+      if (!import.meta.env.DEV || app.isPackaged) throw Error();
+      const account = config.accounts.find((entry) => entry.id === a.id);
+      if (!account || windows.has(account.id)) throw Error();
+      return {
+        diagnosis: await preview(main, account, mock ? undefined : partition(account.id), a.manual === true),
+      };
+    }
+    case "intentStatus":
+      if (!import.meta.env.DEV || app.isPackaged) throw Error();
+      return trialStatus();
+    case "closePreview":
+      closePreview();
+      return {};
     case "init":
       return { mock, config, avatars: store.loadAvatars() };
     case "save": {
@@ -102,6 +128,7 @@ async function run(a: Action): Promise<Result> {
       return {};
     }
     case "login": {
+      closePreview();
       const id = a.id ? z.uuid().parse(a.id) : crypto.randomUUID();
       const old = accounts.get(id);
       if (a.id && !old) throw Error();
@@ -136,6 +163,7 @@ async function run(a: Action): Promise<Result> {
       return { account, avatar: avatar ?? store.avatarDataUrl(id) };
     }
     case "remove": {
+      closePreview();
       const id = z.uuid().parse(a.id);
       if (!accounts.has(id)) throw Error();
       closeAccount(id);
@@ -303,7 +331,25 @@ async function run(a: Action): Promise<Result> {
   }
   return { error: "未対応の操作です。" };
 }
-app.on("before-quit", () => {
+let checkingQuit = false;
+app.on("before-quit", (event) => {
+  if (!quitting && main && !main.isDestroyed() && hasComposition()) {
+    event.preventDefault();
+    if (checkingQuit) return;
+    checkingQuit = true;
+    main.show();
+    void confirmQuit(main)
+      .then((ok) => {
+        if (!ok) return;
+        quitting = true;
+        app.quit();
+      })
+      .finally(() => {
+        checkingQuit = false;
+      });
+    return;
+  }
+  closePreview();
   quitting = true;
   destroyAll();
 });
